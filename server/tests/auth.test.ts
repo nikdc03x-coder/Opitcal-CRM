@@ -103,7 +103,7 @@ test("login, session proofs, read query reduction, immediate write revocation an
     async ({ where, select }: { where: { tokenHash: string }; select: unknown }) => {
       assert.deepEqual(select, {
         expiresAt: true,
-        admin: { select: { id: true, username: true, isActive: true, role: true } },
+        admin: { select: { id: true, username: true, email: true, isActive: true, role: true } },
       });
       return stored && stored.tokenHash === where.tokenHash
         ? { expiresAt: stored.expiresAt, admin: { id: 1, username: "admin" } }
@@ -152,7 +152,7 @@ test("login, session proofs, read query reduction, immediate write revocation an
     for (const cookie of cookies) {
       assert.match(cookie, /HttpOnly/i);
       assert.match(cookie, /Secure/i);
-      assert.match(cookie, /SameSite=Strict/i);
+      assert.match(cookie, /SameSite=Lax/i);
     }
     const browserCookies = cookies.map((cookie) => cookie.split(";")[0]).join("; ");
     const rawToken = cookies

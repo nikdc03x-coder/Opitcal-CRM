@@ -31,6 +31,14 @@ export type AnalyticsRank = {
   lens?: string;
 };
 export type AnalyticsDistribution = { name: string; count: number; share: number };
+export type AnalyticsGenderRevenue = {
+  name: string;
+  customers: number;
+  share: number;
+  purchases: number;
+  revenue: string;
+  revenueShare: number;
+};
 export type AnalyticsReport = {
   period: AnalyticsPeriod;
   summary: AnalyticsSummary;
@@ -44,10 +52,13 @@ export type AnalyticsChange = {
 };
 export type AnalyticsOverview = AnalyticsReport & {
   activeCustomers: number;
+  newCustomers: number;
+  repeatCustomers: number;
   trend: AnalyticsPoint[];
   mix: AnalyticsRank[];
   frames: AnalyticsRank[];
   lenses: AnalyticsRank[];
+  genderRevenue: AnalyticsGenderRevenue[];
   previous: { period: AnalyticsPeriod; summary: AnalyticsSummary; change: AnalyticsChange } | null;
 };
 export type AnalyticsPurchase = {
@@ -92,6 +103,7 @@ export type AnalyticsCustomers = AnalyticsReport & {
     registered: AnalyticsDistribution[];
     purchasing: AnalyticsDistribution[];
     purchases: AnalyticsDistribution[];
+    revenue: AnalyticsGenderRevenue[];
   };
   ages: AnalyticsDistribution[];
   missingAge: number;

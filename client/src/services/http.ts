@@ -9,12 +9,58 @@ export class ApiError extends Error {
   }
 }
 
+const GET_RETRY_DELAYS_MS = [500, 1500];
+
+function wait(ms: number, signal?: AbortSignal | null): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(signal.reason ?? new DOMException("Aborted", "AbortError"));
+      return;
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal?.reason ?? new DOMException("Aborted", "AbortError"));
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
 // All application requests use the same origin and the browser's HttpOnly cookie.
 // Tokens never pass through JavaScript or browser storage.
+// Idempotent GET/HEAD requests retry briefly on transient mobile network drops
+// without ever triggering a logout.
 export async function apiFetch(path: string, options: RequestInit = {}): Promise<Response> {
-  const response = await fetch(path, { ...options, credentials: "include", cache: "no-store" });
-  if (response.status === 401 && typeof window !== "undefined") {
-    window.dispatchEvent(new Event(SESSION_EXPIRED_EVENT));
+  const method = (options.method ?? "GET").toUpperCase();
+  const canRetry = method === "GET" || method === "HEAD";
+  const maxAttempts = canRetry ? GET_RETRY_DELAYS_MS.length + 1 : 1;
+
+  let lastError: unknown;
+
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    try {
+      const response = await fetch(path, {
+        ...options,
+        credentials: "include",
+        cache: "no-store",
+      });
+      if (response.status === 401 && typeof window !== "undefined") {
+        window.dispatchEvent(new Event(SESSION_EXPIRED_EVENT));
+      }
+      return response;
+    } catch (error) {
+      if (options.signal?.aborted) {
+        throw error;
+      }
+      lastError = error;
+      if (attempt < maxAttempts - 1) {
+        await wait(GET_RETRY_DELAYS_MS[attempt], options.signal);
+      }
+    }
   }
-  return response;
+
+  throw lastError;
 }

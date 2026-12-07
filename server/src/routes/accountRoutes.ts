@@ -24,6 +24,7 @@ import {
   validateResetToken,
 } from "../services/accountService";
 import { requireResetEmailConfig } from "../services/resetEmailService";
+import { isStrictWhitelistEnforced, isWhitelistedEmail } from "../config/whitelistConfig";
 
 function parse<T>(schema: z.ZodType<T>, req: Request): T {
   const result = schema.safeParse(req.body);
@@ -93,6 +94,12 @@ router.get("/users", async (_req, res) => {
 });
 router.post("/users", limiter(), async (req, res) => {
   const input = parse(userSchema, req);
+  if (isStrictWhitelistEnforced() && !isWhitelistedEmail(input.email)) {
+    throw new HttpError(
+      "Access Denied: Only the 3 authorized CRM Gmail accounts are permitted.",
+      403,
+    );
+  }
   requireResetEmailConfig();
   const user = await saveUser(res.locals.account.id, input);
   await requestPasswordReset(input.email);

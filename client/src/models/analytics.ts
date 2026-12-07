@@ -7,6 +7,8 @@ export type AnalyticsFilters = {
   from: string;
   to: string;
   month: string;
+  quarter: string;
+  financialYear: string;
   year: string;
   brand?: string;
   style?: string;
@@ -19,6 +21,7 @@ export type AnalyticsFilters = {
   lens?: string;
   mix?: string;
   top?: string;
+  trendGrain?: "auto" | "daily" | "weekly" | "monthly" | "yearly";
 };
 export type ExplorerSettings = {
   mode: "monthly" | "yearly";

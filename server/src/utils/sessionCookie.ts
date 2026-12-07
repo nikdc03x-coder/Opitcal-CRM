@@ -9,7 +9,9 @@ export function cookieOptions(): CookieOptions {
   return {
     httpOnly: true,
     secure: process.env.NODE_ENV === "production",
-    sameSite: "strict",
+    // Lax preserves sessions on top-level cross-app returns (e.g. WhatsApp -> PWA)
+    // while all mutating API endpoints remain protected by validOrigin() CSRF checks.
+    sameSite: "lax",
     path: "/",
   };
 }

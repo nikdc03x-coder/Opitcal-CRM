@@ -93,8 +93,23 @@ app.use("/api", (_req, res) => {
 // Serve frontend static build in production if available.
 const clientDist = process.env.CLIENT_DIST_PATH || path.resolve(__dirname, "../../client/dist");
 if (fs.existsSync(clientDist)) {
-  app.use(express.static(clientDist));
+  app.use(
+    express.static(clientDist, {
+      setHeaders: (res, filePath) => {
+        if (
+          filePath.endsWith("sw.js") ||
+          filePath.endsWith("manifest.webmanifest") ||
+          filePath.endsWith("index.html")
+        ) {
+          res.setHeader("Cache-Control", "no-cache");
+        } else if (filePath.includes(`${path.sep}assets${path.sep}`)) {
+          res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
+        }
+      },
+    }),
+  );
   app.use((_req, res) => {
+    res.setHeader("Cache-Control", "no-cache");
     res.sendFile(path.join(clientDist, "index.html"));
   });
 } else {

@@ -10,6 +10,7 @@ import {
 } from "../validators/analyticsValidator";
 import type {
   AnalyticsCustomers,
+  AnalyticsGenderRevenue,
   AnalyticsHistorical,
   AnalyticsHistoricalYear,
   AnalyticsMix,
@@ -43,48 +44,185 @@ async function trend(
   cte: Prisma.Sql,
   period: AnalyticsPeriod,
   kind?: "frames" | "lenses",
+  trendGrain: "auto" | "daily" | "weekly" | "monthly" | "yearly" = "auto",
 ): Promise<AnalyticsPoint[]> {
-  const daily =
-    period.from && period.to && Date.parse(period.to) - Date.parse(period.from) < 62 * 86400000;
-  const grain = daily
-    ? Prisma.sql`purchase_date`
-    : Prisma.sql`DATE_TRUNC('month', purchase_date)::date`;
-  const end = daily
-    ? grain
-    : Prisma.sql`(DATE_TRUNC('month', purchase_date) + INTERVAL '1 month - 1 day')::date`;
+  const spanDays =
+    period.from && period.to
+      ? Math.round((Date.parse(period.to) - Date.parse(period.from)) / 86400000) + 1
+      : 9999;
+
+  const resolvedGrain: "daily" | "weekly" | "monthly" | "yearly" =
+    trendGrain !== "auto"
+      ? trendGrain
+      : spanDays <= 35
+        ? "weekly"
+        : spanDays <= 400
+          ? "monthly"
+          : "yearly";
+
+  const kindFilter =
+    kind === "frames"
+      ? Prisma.sql`has_frame`
+      : kind === "lenses"
+        ? Prisma.sql`has_lens`
+        : Prisma.sql`TRUE`;
+
+  if (resolvedGrain === "weekly") {
+    // Bucket strictly within each calendar month: Days 1-7 = W1, 8-14 = W2, 15-21 = W3, 22-28 = W4, 29-31 = W5.
+    return queryRows(
+      cte,
+      Prisma.sql`
+      SELECT
+        (TO_CHAR(purchase_date, 'YYYY-MM') || '-W' || LEAST(5, ((EXTRACT(DAY FROM purchase_date)::int - 1) / 7) + 1)::text) AS label,
+        SUM(mrp)::text AS value,
+        COUNT(*)::int AS purchases,
+        COUNT(DISTINCT customer_id)::int AS customers,
+        MIN(purchase_date)::text AS "from",
+        MAX(purchase_date)::text AS "to"
+      FROM filtered
+      WHERE purchase_date IS NOT NULL AND ${kindFilter}
+      GROUP BY 1
+      ORDER BY 1
+    `,
+    );
+  }
+
+  if (resolvedGrain === "yearly") {
+    return queryRows(
+      cte,
+      Prisma.sql`
+      SELECT
+        EXTRACT(YEAR FROM purchase_date)::int::text AS label,
+        SUM(mrp)::text AS value,
+        COUNT(*)::int AS purchases,
+        COUNT(DISTINCT customer_id)::int AS customers,
+        MIN(purchase_date)::text AS "from",
+        MAX(purchase_date)::text AS "to"
+      FROM filtered
+      WHERE purchase_date IS NOT NULL AND ${kindFilter}
+      GROUP BY 1
+      ORDER BY 1
+    `,
+    );
+  }
+
+  if (resolvedGrain === "monthly") {
+    return queryRows(
+      cte,
+      Prisma.sql`
+      SELECT
+        TO_CHAR(purchase_date, 'YYYY-MM') AS label,
+        SUM(mrp)::text AS value,
+        COUNT(*)::int AS purchases,
+        COUNT(DISTINCT customer_id)::int AS customers,
+        DATE_TRUNC('month', purchase_date)::date::text AS "from",
+        (DATE_TRUNC('month', purchase_date) + INTERVAL '1 month - 1 day')::date::text AS "to"
+      FROM filtered
+      WHERE purchase_date IS NOT NULL AND ${kindFilter}
+      GROUP BY 1, 5, 6
+      ORDER BY 1
+    `,
+    );
+  }
+
+  // Daily
   return queryRows(
     cte,
     Prisma.sql`
-    SELECT ${grain}::text AS label, SUM(mrp)::text AS value, COUNT(*)::int AS purchases,
-      COUNT(DISTINCT customer_id)::int AS customers, ${grain}::text AS "from", ${end}::text AS "to"
-    FROM filtered WHERE purchase_date IS NOT NULL
-      AND ${kind === "frames" ? Prisma.sql`has_frame` : kind === "lenses" ? Prisma.sql`has_lens` : Prisma.sql`TRUE`}
-    GROUP BY 1, 5, 6 ORDER BY 1
+    SELECT
+      purchase_date::text AS label,
+      SUM(mrp)::text AS value,
+      COUNT(*)::int AS purchases,
+      COUNT(DISTINCT customer_id)::int AS customers,
+      purchase_date::text AS "from",
+      purchase_date::text AS "to"
+    FROM filtered
+    WHERE purchase_date IS NOT NULL AND ${kindFilter}
+    GROUP BY 1, 5, 6
+    ORDER BY 1
   `,
   );
+}
+
+async function genderRevenueBreakdown(cte: Prisma.Sql): Promise<AnalyticsGenderRevenue[]> {
+  const rows = await queryRows<{
+    name: string;
+    customers: number;
+    purchases: number;
+    revenue: string;
+  }>(
+    cte,
+    Prisma.sql`
+      SELECT ${gender} AS name,
+        COUNT(DISTINCT customer_id)::int AS customers,
+        COUNT(*)::int AS purchases,
+        COALESCE(SUM(mrp), 0)::text AS revenue
+      FROM filtered
+      GROUP BY 1
+    `,
+  );
+  const categories = ["Male", "Female", "Other", "Unknown"];
+  const totalCustomers = rows.reduce((sum, r) => sum + r.customers, 0);
+  const totalRevenue = rows.reduce((sum, r) => sum + Number(r.revenue), 0);
+  return categories.map((name) => {
+    const row = rows.find((r) => r.name === name);
+    const customers = row?.customers ?? 0;
+    const purchases = row?.purchases ?? 0;
+    const revenueNum = Number(row?.revenue ?? 0);
+    return {
+      name,
+      customers,
+      share: totalCustomers ? Math.round((customers / totalCustomers) * 10000) / 100 : 0,
+      purchases,
+      revenue: revenueNum.toFixed(2),
+      revenueShare: totalRevenue ? Math.round((revenueNum / totalRevenue) * 10000) / 100 : 0,
+    };
+  });
 }
 
 export async function getAnalyticsOverview(query: AnalyticsQuery): Promise<AnalyticsOverview> {
   const { shopId, period, cte } = await context(query);
   const previousPeriod = precedingPeriod(period);
-  const [summary, activeCustomers, points, mix, frames, lenses, previousSummary] =
-    await Promise.all([
-      summaryFor(cte),
-      prisma.customer.count({ where: { shopId, isActive: true, deletedAt: null } }),
-      trend(cte, period),
-      ranking(cte, "mix", 4),
-      ranking(cte, "frame", 5, "frames"),
-      ranking(cte, "lens", 5, "lenses"),
-      previousPeriod ? summaryFor(analyticsCte(shopId, previousPeriod, query)) : null,
-    ]);
+  const [
+    summary,
+    activeCustomers,
+    points,
+    mix,
+    frames,
+    lenses,
+    repeatStats,
+    genderRevenue,
+    previousSummary,
+  ] = await Promise.all([
+    summaryFor(cte),
+    prisma.customer.count({ where: { shopId, isActive: true, deletedAt: null } }),
+    trend(cte, period, undefined, query.trendGrain),
+    ranking(cte, "mix", 4),
+    ranking(cte, "frame", 5, "frames"),
+    ranking(cte, "lens", 5, "lenses"),
+    queryObject<{ repeatCustomers: number }>(
+      cte,
+      Prisma.sql`
+        SELECT COUNT(*)::int AS "repeatCustomers"
+        FROM (SELECT customer_id FROM filtered GROUP BY customer_id HAVING COUNT(*) > 1) repeat_set
+      `,
+    ),
+    genderRevenueBreakdown(cte),
+    previousPeriod ? summaryFor(analyticsCte(shopId, previousPeriod, query)) : null,
+  ]);
+  const repeatCustomers = repeatStats.repeatCustomers;
+  const newCustomers = Math.max(0, summary.customers - repeatCustomers);
   return {
     period,
     summary,
     activeCustomers,
+    newCustomers,
+    repeatCustomers,
     trend: points,
     mix,
     frames,
     lenses,
+    genderRevenue,
     calculatedAt: new Date().toISOString(),
     previous:
       previousPeriod && previousSummary
@@ -239,6 +377,7 @@ export async function getAnalyticsCustomers(query: AnalyticsQuery): Promise<Anal
     registeredGender,
     buyersGender,
     purchasesGender,
+    genderRevenue,
     ages,
     frequency,
     registrations,
@@ -263,6 +402,7 @@ export async function getAnalyticsCustomers(query: AnalyticsQuery): Promise<Anal
       cte,
       Prisma.sql`SELECT ${gender} AS name, COUNT(*)::int AS count FROM filtered GROUP BY 1`,
     ),
+    genderRevenueBreakdown(cte),
     queryRows<{ name: string; count: number }>(
       Prisma.sql`WITH ages AS (SELECT "ageAtRecording" AS recorded_age FROM "Customer" WHERE ${registeredWhere})`,
       Prisma.sql`SELECT ${age} AS name, COUNT(*)::int AS count FROM ages GROUP BY 1`,
@@ -303,6 +443,7 @@ export async function getAnalyticsCustomers(query: AnalyticsQuery): Promise<Anal
       registered: distribution(registeredGender, genderCategories),
       purchasing: distribution(buyersGender, genderCategories),
       purchases: distribution(purchasesGender, genderCategories),
+      revenue: genderRevenue,
     },
     ages: ageDistribution,
     missingAge,

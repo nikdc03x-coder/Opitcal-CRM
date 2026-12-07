@@ -58,3 +58,34 @@ export async function sendResetEmail(email: string, token: string) {
   });
   if (!response.ok) throw new Error("Reset email delivery failed.");
 }
+
+export async function sendTwoFactorCodeEmail(email: string, code: string) {
+  const config = requireResetEmailConfig();
+  const message = {
+    from: config.from,
+    to: [email],
+    subject: "Your Optical CRM 2FA Verification Code",
+    text: `Your one-time verification code for Harshu Opticals CRM is: ${code}\n\nThis code expires in 10 minutes. If you did not attempt to sign in, ignore this email or sign in with Google instead.`,
+  };
+  if (config.provider === "smtp") {
+    const transport = createResetEmailTransport();
+    try {
+      const result = await transport.sendMail(message);
+      if (!result.accepted?.length || result.rejected?.length)
+        throw new Error("2FA verification email delivery failed.");
+    } finally {
+      transport.close();
+    }
+    return;
+  }
+  const response = await fetch("https://api.resend.com/emails", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${config.apiKey}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(message),
+    signal: AbortSignal.timeout(10000),
+  });
+  if (!response.ok) throw new Error("2FA verification email delivery failed.");
+}

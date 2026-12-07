@@ -2,7 +2,16 @@ import { randomBytes, scrypt as scryptCallback, timingSafeEqual } from "node:cry
 
 import { promisify } from "node:util";
 import { prisma } from "../config/database";
-import { AUTH_TRANSACTION_OPTIONS, SESSION_AGE_MS } from "../config/authConfig";
+import {
+  AUTH_TRANSACTION_OPTIONS,
+  SESSION_AGE_MS,
+  SESSION_RENEW_THRESHOLD_MS,
+} from "../config/authConfig";
+import {
+  getWhitelistedUser,
+  isStrictWhitelistEnforced,
+  normalizeEmail,
+} from "../config/whitelistConfig";
 import { hashSessionToken } from "../utils/sessionCookie";
 
 const scrypt = promisify(scryptCallback);
@@ -32,16 +41,84 @@ export async function verifyPassword(password: string, savedHash: string) {
   return timingSafeEqual(key, saved);
 }
 
-// Log in with the existing Admin account.
-export async function loginAdmin(username: string, password: string, previousToken?: string) {
-  const admin = await prisma.admin.findUnique({
-    where: { username },
-    select: { id: true, username: true, passwordHash: true, isActive: true },
-  });
+// Verify credentials by username OR whitelisted email.
+export async function verifyAdminCredentials(identifier: string, password: string) {
+  const trimmed = identifier.trim();
+  const normalizedEmail = normalizeEmail(trimmed);
+
+  const admin = trimmed.includes("@")
+    ? await prisma.admin.findUnique({
+        where: { email: normalizedEmail },
+        select: {
+          id: true,
+          username: true,
+          email: true,
+          role: true,
+          passwordHash: true,
+          isActive: true,
+        },
+      })
+    : await prisma.admin.findUnique({
+        where: { username: trimmed },
+        select: {
+          id: true,
+          username: true,
+          email: true,
+          role: true,
+          passwordHash: true,
+          isActive: true,
+        },
+      });
 
   if (!admin || admin.isActive === false || !(await verifyPassword(password, admin.passwordHash))) {
     return null;
   }
+
+  return admin;
+}
+
+export async function createSessionForAdmin(adminId: number, previousToken?: string) {
+  const token = randomBytes(32).toString("hex");
+  const expiresAt = new Date(Date.now() + SESSION_AGE_MS);
+
+  const account = await prisma.$transaction(async (tx) => {
+    const current = await tx.admin.findUnique({
+      where: { id: adminId },
+      select: { id: true, username: true, email: true, role: true, isActive: true },
+    });
+    if (!current || current.isActive === false) {
+      throw new Error("Account is inactive. Please contact the Super Admin.");
+    }
+    await tx.adminSession.deleteMany({
+      where: {
+        OR: [
+          { expiresAt: { lte: new Date() } },
+          ...(previousToken && /^[a-f0-9]{64}$/.test(previousToken)
+            ? [{ tokenHash: hashSessionToken(previousToken) }]
+            : []),
+        ],
+      },
+    });
+    await tx.adminSession.create({
+      data: { adminId: current.id, tokenHash: hashSessionToken(token), expiresAt },
+    });
+    return current;
+  }, AUTH_TRANSACTION_OPTIONS);
+
+  return {
+    token,
+    id: account.id,
+    username: account.username,
+    email: account.email,
+    role: account.role,
+    expiresAt,
+  };
+}
+
+// Log in with the existing Admin account.
+export async function loginAdmin(username: string, password: string, previousToken?: string) {
+  const admin = await verifyAdminCredentials(username, password);
+  if (!admin) return null;
 
   const token = randomBytes(32).toString("hex");
   const expiresAt = new Date(Date.now() + SESSION_AGE_MS);
@@ -68,32 +145,61 @@ export async function loginAdmin(username: string, password: string, previousTok
       data: { adminId: admin.id, tokenHash: hashSessionToken(token), expiresAt },
     });
   }, AUTH_TRANSACTION_OPTIONS);
-  return { token, id: admin.id, username: admin.username, expiresAt };
+  return { token, id: admin.id, username: admin.username, email: admin.email, role: admin.role, expiresAt };
 }
 
-// Verify a login session using PostgreSQL.
+// Verify a login session using PostgreSQL, with throttled sliding renewal for active mobile/PWA sessions.
 export async function getAdminSession(token?: string) {
   if (!token || !/^[0-9a-f]{64}$/.test(token)) {
     return null;
   }
 
+  const tokenHash = hashSessionToken(token);
   const session = await prisma.adminSession.findUnique({
-    where: { tokenHash: hashSessionToken(token) },
+    where: { tokenHash },
     select: {
       expiresAt: true,
-      admin: { select: { id: true, username: true, isActive: true, role: true } },
+      admin: { select: { id: true, username: true, email: true, isActive: true, role: true } },
     },
   });
 
-  if (!session || session.admin.isActive === false || session.expiresAt <= new Date()) {
+  const now = Date.now();
+  if (!session || session.admin.isActive === false || session.expiresAt.getTime() <= now) {
     return null;
   }
+
+  // Enforce strict 3-user email whitelist on every session restoration.
+  if (isStrictWhitelistEnforced() && !getWhitelistedUser(session.admin.email)) {
+    return null;
+  }
+
+  let expiresAt = session.expiresAt;
+  let renewed = false;
+
+  if (session.expiresAt.getTime() - now < SESSION_RENEW_THRESHOLD_MS) {
+    const nextExpiry = new Date(now + SESSION_AGE_MS);
+    try {
+      await prisma.adminSession.update({
+        where: { tokenHash },
+        data: { expiresAt: nextExpiry },
+      });
+      expiresAt = nextExpiry;
+      renewed = true;
+    } catch {
+      // Non-fatal: keep current valid session if concurrent update/delete occurs.
+    }
+  }
+
+  const whitelisted = getWhitelistedUser(session.admin.email);
 
   return {
     id: session.admin.id,
     username: session.admin.username,
-    role: session.admin.role,
-    expiresAt: session.expiresAt,
+    email: session.admin.email,
+    role: whitelisted ? whitelisted.role : session.admin.role,
+    accessLevel: whitelisted?.accessLevel ?? (session.admin.role === "ADMIN" ? "SUPER_ADMIN" : "MANAGER"),
+    expiresAt,
+    renewed,
   };
 }
 

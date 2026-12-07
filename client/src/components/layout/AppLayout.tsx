@@ -3,6 +3,8 @@ import { useState } from "react";
 import {
   AppBar,
   Alert,
+  BottomNavigation,
+  BottomNavigationAction,
   Button,
   Box,
   Divider,
@@ -12,6 +14,7 @@ import {
   ListItemButton,
   ListItemIcon,
   ListItemText,
+  Paper,
   Toolbar,
   Typography,
   Tooltip,
@@ -40,15 +43,15 @@ import DarkModeOutlined from "@mui/icons-material/DarkModeOutlined";
 import LightModeOutlined from "@mui/icons-material/LightModeOutlined";
 import { useColorMode } from "../../theme/colorMode";
 import { logoutAdmin } from "../../services/authApi";
+import NetworkStatusBanner from "./NetworkStatusBanner";
+import PwaInstallBanner from "./PwaInstallBanner";
 
 import { NavLink, Outlet, useLocation, useNavigate } from "react-router";
 
 const drawerWidth = 250;
 
-// Keep all workspace navigation in one place.
+// Keep all workspace navigation in one place, ordered by daily shop workflow.
 const navigation = [
-  { label: "Settings", path: "/settings", icon: <SettingsOutlined /> },
-  { label: "Trash", path: "/trash", icon: <DeleteOutline /> },
   {
     label: "Dashboard",
     path: "/dashboard",
@@ -64,29 +67,24 @@ const navigation = [
     path: "/customers/new",
     icon: <PersonAddAltOutlined />,
   },
-
-  // Staff can track spectacle preparation and delivery.
   {
     label: "Order Tracking",
     path: "/orders",
     icon: <LocalShippingOutlined />,
   },
-
-  { label: "Product Catalog", path: "/admin/catalog", icon: <Inventory2Outlined /> },
-
-  // Open the existing sales analytics in its own page.
   {
     label: "Business Analytics",
     path: "/analytics",
     icon: <AnalyticsOutlined />,
   },
-
-  // WhatsApp Customer Reminder System
   {
     label: "Eye Checkup Reminders",
     path: "/reminders",
     icon: <WhatsAppIcon />,
   },
+  { label: "Product Catalog", path: "/admin/catalog", icon: <Inventory2Outlined /> },
+  { label: "Trash", path: "/trash", icon: <DeleteOutline /> },
+  { label: "Settings", path: "/settings", icon: <SettingsOutlined /> },
 ];
 
 // Display the current page name in the top bar.
@@ -333,6 +331,7 @@ export default function AppLayout() {
             bgcolor: "background.paper",
             borderBottom: 1,
             borderColor: "divider",
+            pt: "env(safe-area-inset-top)",
           }}
         >
           <Toolbar sx={{ gap: { xs: 0.75, sm: 2 }, px: { xs: 1, sm: 2 }, minWidth: 0 }}>
@@ -341,6 +340,7 @@ export default function AppLayout() {
                 isMobile ? "Open navigation" : compact ? "Expand navigation" : "Collapse navigation"
               }
               aria-expanded={isMobile ? mobileOpen : !compact}
+              sx={{ width: 44, height: 44 }}
               onClick={() => {
                 if (isMobile) {
                   setMobileOpen(true);
@@ -387,7 +387,8 @@ export default function AppLayout() {
                   border: 1,
                   borderColor: "divider",
                   borderRadius: 2,
-                  p: 1,
+                  width: 44,
+                  height: 44,
                   bgcolor: "action.hover",
                 }}
               >
@@ -406,6 +407,7 @@ export default function AppLayout() {
               sx={{
                 flexShrink: 0,
                 minWidth: 0,
+                minHeight: 44,
                 px: { xs: 1, sm: 2 },
                 fontSize: { xs: "0.75rem", sm: "0.875rem" },
               }}
@@ -414,6 +416,9 @@ export default function AppLayout() {
             </Button>
           </Toolbar>
         </AppBar>
+
+        <NetworkStatusBanner />
+        <PwaInstallBanner />
 
         {/* React Router displays the selected page here. */}
         <Box
@@ -429,6 +434,10 @@ export default function AppLayout() {
               sm: 2.5,
               lg: 4,
             },
+            pb: {
+              xs: "calc(84px + env(safe-area-inset-bottom))",
+              md: 4,
+            },
           }}
         >
           {authError && (
@@ -438,6 +447,59 @@ export default function AppLayout() {
           )}
           <Outlet />
         </Box>
+
+        {/* Thumb-friendly Mobile Bottom Navigation Bar */}
+        {isMobile && (
+          <Paper
+            elevation={6}
+            sx={{
+              position: "fixed",
+              bottom: 0,
+              left: 0,
+              right: 0,
+              zIndex: (t) => t.zIndex.appBar,
+              borderTop: 1,
+              borderColor: "divider",
+              pb: "env(safe-area-inset-bottom)",
+            }}
+          >
+            <BottomNavigation
+              showLabels
+              value={
+                location.pathname === "/dashboard"
+                  ? "/dashboard"
+                  : location.pathname === "/customers/new"
+                    ? "/customers/new"
+                    : location.pathname.startsWith("/customers")
+                      ? "/customers"
+                      : location.pathname === "/analytics"
+                        ? "/analytics"
+                        : "more"
+              }
+              onChange={(_, next: string) => {
+                if (next === "more") {
+                  setMobileOpen(true);
+                } else {
+                  navigate(next);
+                }
+              }}
+              sx={{
+                height: 60,
+                bgcolor: "background.paper",
+                "& .MuiBottomNavigationAction-root": {
+                  minWidth: 56,
+                  px: 0.5,
+                },
+              }}
+            >
+              <BottomNavigationAction label="Home" value="/dashboard" icon={<DashboardOutlined />} />
+              <BottomNavigationAction label="Customers" value="/customers" icon={<PeopleOutlined />} />
+              <BottomNavigationAction label="Add" value="/customers/new" icon={<PersonAddAltOutlined />} />
+              <BottomNavigationAction label="Analytics" value="/analytics" icon={<AnalyticsOutlined />} />
+              <BottomNavigationAction label="More" value="more" icon={<MenuIcon />} />
+            </BottomNavigation>
+          </Paper>
+        )}
       </Box>
     </Box>
   );

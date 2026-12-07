@@ -26,6 +26,9 @@ import {
   eyes,
   sphOptions,
   cylOptions,
+  axisOptions,
+  filterOpticalOptions,
+  isZeroOrEmptyCyl,
   type EyeFieldName,
   type EyeMeasure,
 } from "../../utils/opticalForm";
@@ -36,7 +39,8 @@ export function PrescriptionMeasurementInput({
   onBlur,
   inputRef,
   measure,
-  options = [],
+  options,
+  cylValue,
   disabled,
   error,
   label,
@@ -47,44 +51,25 @@ export function PrescriptionMeasurementInput({
   inputRef?: React.Ref<HTMLInputElement>;
   measure: EyeMeasure;
   options?: string[];
+  /** Pass the same eye's CYL string to enable No-Cylindrical Intelligence on AXIS. */
+  cylValue?: string;
   disabled?: boolean;
   error?: string;
   label: string;
 }) {
-  if (measure === "axis") {
-    return (
-      <TextField
-        fullWidth
-        size="small"
-        label="AXIS"
-        placeholder="0–180"
-        value={value}
-        onChange={(event) => onChange(event.target.value.replace(/\D/g, "").slice(0, 3))}
-        onBlur={onBlur}
-        inputRef={inputRef}
-        disabled={disabled}
-        error={Boolean(error)}
-        helperText={error}
-        slotProps={{
-          htmlInput: {
-            inputMode: "numeric",
-            pattern: "[0-9]*",
-            "aria-label": label,
-            style: { textAlign: "center" },
-          },
-        }}
-        sx={{
-          "& .MuiInputBase-root": {
-            fontSize: { xs: "0.85rem", sm: "0.9rem" },
-            px: { xs: 0.5, sm: 1 },
-          },
-          "& .MuiInputLabel-root": {
-            fontSize: { xs: "0.75rem", sm: "0.85rem" },
-          },
-        }}
-      />
-    );
-  }
+  const isAxis = measure === "axis";
+  const resolvedOptions =
+    options && options.length > 0
+      ? options
+      : measure === "sph"
+        ? sphOptions
+        : measure === "cyl"
+          ? cylOptions
+          : axisOptions;
+
+  // No-Cylindrical Intelligence: de-emphasize AXIS and skip it in Tab order when CYL is empty/0,
+  // while still allowing direct click/tap manual override.
+  const noCyl = isAxis && cylValue !== undefined && isZeroOrEmptyCyl(cylValue) && !value.trim();
 
   return (
     <Autocomplete<string, false, false, true>
@@ -92,19 +77,29 @@ export function PrescriptionMeasurementInput({
       fullWidth
       size="small"
       openOnFocus
+      autoHighlight
       forcePopupIcon
       selectOnFocus
       clearOnBlur={false}
-      options={options}
+      options={resolvedOptions}
+      filterOptions={(opts, state) => filterOpticalOptions(opts, state.inputValue, measure)}
       value={value}
       inputValue={value}
       disabled={disabled}
       onInputChange={(_, next, reason) => {
-        if (reason === "input" || reason === "clear") onChange(next);
+        if (reason === "input" || reason === "clear") {
+          onChange(isAxis ? next.replace(/\D/g, "").slice(0, 3) : next);
+        }
       }}
-      onChange={(_, next) => onChange(next ?? "")}
+      onChange={(_, next) => {
+        const clean = next ?? "";
+        onChange(isAxis ? clean.replace(/\D/g, "").slice(0, 3) : clean);
+      }}
       onBlur={onBlur}
       sx={{
+        opacity: noCyl ? 0.58 : 1,
+        transition: "opacity 150ms ease",
+        "&:focus-within": { opacity: 1 },
         "& .MuiInputBase-root": {
           fontSize: { xs: "0.85rem", sm: "0.9rem" },
           px: { xs: 0.5, sm: 1 },
@@ -125,14 +120,16 @@ export function PrescriptionMeasurementInput({
           {...params}
           inputRef={inputRef}
           label={measure.toUpperCase()}
-          placeholder="±0.00"
+          placeholder={isAxis ? (noCyl ? "No CYL" : "0–180") : "±0.00"}
           error={Boolean(error)}
           helperText={error}
           slotProps={{
             ...params.slotProps,
             htmlInput: {
               ...params.slotProps.htmlInput,
-              inputMode: "decimal",
+              inputMode: isAxis ? "numeric" : "decimal",
+              pattern: isAxis ? "[0-9]*" : undefined,
+              tabIndex: noCyl ? -1 : undefined,
               "aria-label": label,
               style: { textAlign: "center" },
             },
@@ -155,11 +152,11 @@ export default function OpticalPrescriptionFields({
 }) {
   const theme = useTheme();
   const isMobile = useMediaQuery(theme.breakpoints.down("md"));
-  const [mobileFilter, setMobileFilter] = useState<"all" | "re" | "le">("all");
+  const [mobileFilter, setMobileFilter] = useState<"dist" | "near" | "all">("dist");
 
   const displayedMobileEyes = eyes.filter((eye) => {
-    if (mobileFilter === "re") return eye.prefix.startsWith("re");
-    if (mobileFilter === "le") return eye.prefix.startsWith("le");
+    if (mobileFilter === "dist") return eye.prefix.endsWith("dist");
+    if (mobileFilter === "near") return eye.prefix.endsWith("near");
     return true;
   });
 
@@ -170,55 +167,53 @@ export default function OpticalPrescriptionFields({
           direction="row"
           spacing={1}
           useFlexGap
-          sx={{ alignItems: "center", mb: 1, flexWrap: "wrap" }}
+          sx={{ alignItems: "center", mb: 0.75, flexWrap: "wrap" }}
         >
           <VisibilityOutlined color="primary" />
-          <Typography variant="h6" sx={{ fontWeight: 700 }}>
-            Optical Prescription
+          <Typography variant="h6" sx={{ fontWeight: 700, fontSize: { xs: "1rem", sm: "1.15rem" } }}>
+            Optical Prescription (Rx)
           </Typography>
-          <Chip label="Optional" size="small" variant="outlined" />
+          <Chip label="Smart Combobox" size="small" color="primary" variant="outlined" />
         </Stack>
 
-        <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
-          Select SPH and CYL from searchable dropdowns, or type the required power directly.
+        <Typography variant="caption" color="text.secondary" sx={{ display: "block", mb: 1.5 }}>
+          Type any number (e.g. 1.25 or -1) for instant ± auto-suggest. AXIS auto-skips when CYL is empty.
         </Typography>
 
         {isMobile ? (
           /* ----------------------------------------------------
-              MOBILE VIEW (100% Responsive, NO Horizontal Scrolling)
+              COMPACT MOBILE VIEW (Fits RE + LE on one screen)
           ---------------------------------------------------- */
           <Box>
-            {/* Quick Eye Filter Tabs */}
             <Box sx={{ mb: 1.5 }}>
               <ToggleButtonGroup
                 value={mobileFilter}
                 exclusive
                 onChange={(_e, val) => {
-                  if (val) setMobileFilter(val as "all" | "re" | "le");
+                  if (val) setMobileFilter(val as "dist" | "near" | "all");
                 }}
                 size="small"
                 fullWidth
                 sx={{ bgcolor: "background.paper" }}
               >
-                <ToggleButton value="all" sx={{ fontWeight: 600, py: 0.75, fontSize: "0.8rem" }}>
-                  All Eyes (4)
+                <ToggleButton value="dist" sx={{ fontWeight: 700, py: 0.75, fontSize: "0.78rem" }}>
+                  Distance (RE+LE)
                 </ToggleButton>
-                <ToggleButton value="re" sx={{ fontWeight: 600, py: 0.75, fontSize: "0.8rem" }}>
-                  Right (OD)
+                <ToggleButton value="near" sx={{ fontWeight: 700, py: 0.75, fontSize: "0.78rem" }}>
+                  Near (RE+LE)
                 </ToggleButton>
-                <ToggleButton value="le" sx={{ fontWeight: 600, py: 0.75, fontSize: "0.8rem" }}>
-                  Left (OS)
+                <ToggleButton value="all" sx={{ fontWeight: 700, py: 0.75, fontSize: "0.78rem" }}>
+                  All (4)
                 </ToggleButton>
               </ToggleButtonGroup>
             </Box>
 
-            {/* Responsive Eye Cards */}
-            <Stack spacing={1.5}>
+            <Stack spacing={1.25}>
               {displayedMobileEyes.map((eye) => (
                 <Box
                   key={eye.prefix}
                   sx={{
-                    p: 1.5,
+                    p: 1.25,
                     borderRadius: 2,
                     border: 1,
                     borderColor: "divider",
@@ -226,59 +221,41 @@ export default function OpticalPrescriptionFields({
                       th.palette.mode === "dark" ? "action.hover" : "background.default",
                   }}
                 >
-                  {/* Eye Badge Header */}
                   <Stack
                     direction="row"
                     spacing={1}
-                    sx={{
-                      alignItems: "center",
-                      justifyContent: "space-between",
-                      mb: 1.25,
-                    }}
+                    sx={{ alignItems: "center", justifyContent: "space-between", mb: 1 }}
                   >
-                    <Stack direction="row" spacing={1} sx={{ alignItems: "center" }}>
+                    <Stack direction="row" spacing={0.75} sx={{ alignItems: "center" }}>
                       <Chip
                         label={eye.label}
                         size="small"
                         color={eye.prefix.startsWith("re") ? "primary" : "secondary"}
-                        sx={{ fontWeight: 700, fontSize: "0.725rem", height: 22 }}
+                        sx={{ fontWeight: 700, fontSize: "0.7rem", height: 22 }}
                       />
-                      <Typography variant="body2" sx={{ fontWeight: 700, fontSize: "0.85rem" }}>
+                      <Typography variant="body2" sx={{ fontWeight: 700, fontSize: "0.82rem" }}>
                         {eye.description}
                       </Typography>
                     </Stack>
-
-                    <Typography
-                      variant="caption"
-                      color="text.secondary"
-                      sx={{ fontWeight: 600, fontSize: "0.75rem" }}
-                    >
+                    <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 600 }}>
                       {eye.prefix.startsWith("re") ? "OD" : "OS"}
                     </Typography>
                   </Stack>
 
-                  {/* 3 Fields: SPH, CYL, AXIS in a 3-column row fitting 100% screen width */}
-                  <Grid container spacing={1}>
+                  <Grid container spacing={0.75}>
+                    <Grid size={{ xs: 4 }}>
+                      {renderField(`${eye.prefix}_sph`, "sph", sphOptions, `${eye.description} SPH`)}
+                    </Grid>
+                    <Grid size={{ xs: 4 }}>
+                      {renderField(`${eye.prefix}_cyl`, "cyl", cylOptions, `${eye.description} CYL`)}
+                    </Grid>
                     <Grid size={{ xs: 4 }}>
                       {renderField(
-                        `${eye.prefix}_sph`,
-                        "sph",
-                        sphOptions,
-                        `${eye.description} SPH`,
+                        `${eye.prefix}_axis`,
+                        "axis",
+                        axisOptions,
+                        `${eye.description} AXIS`,
                       )}
-                    </Grid>
-
-                    <Grid size={{ xs: 4 }}>
-                      {renderField(
-                        `${eye.prefix}_cyl`,
-                        "cyl",
-                        cylOptions,
-                        `${eye.description} CYL`,
-                      )}
-                    </Grid>
-
-                    <Grid size={{ xs: 4 }}>
-                      {renderField(`${eye.prefix}_axis`, "axis", [], `${eye.description} AXIS`)}
                     </Grid>
                   </Grid>
                 </Box>
@@ -302,7 +279,7 @@ export default function OpticalPrescriptionFields({
                 size="small"
                 sx={{
                   minWidth: 640,
-                  "& .MuiTableCell-root": { px: 1.5, py: 1.5, verticalAlign: "middle" },
+                  "& .MuiTableCell-root": { px: 1.5, py: 1.25, verticalAlign: "middle" },
                 }}
               >
                 <TableHead>
@@ -326,14 +303,15 @@ export default function OpticalPrescriptionFields({
                         </Typography>
                       </TableCell>
                       {(["sph", "cyl", "axis"] as const).map((measure) => (
-                        <TableCell
-                          key={measure}
-                          sx={{ minWidth: measure === "axis" ? 125 : 170 }}
-                        >
+                        <TableCell key={measure} sx={{ minWidth: measure === "axis" ? 135 : 165 }}>
                           {renderField(
                             `${eye.prefix}_${measure}`,
                             measure,
-                            measure === "sph" ? sphOptions : measure === "cyl" ? cylOptions : [],
+                            measure === "sph"
+                              ? sphOptions
+                              : measure === "cyl"
+                                ? cylOptions
+                                : axisOptions,
                             `${eye.description} (${eye.prefix.startsWith("re") ? "OD" : "OS"}) ${measure.toUpperCase()}`,
                           )}
                         </TableCell>
@@ -346,8 +324,8 @@ export default function OpticalPrescriptionFields({
           </Box>
         )}
 
-        <Typography variant="caption" color="text.secondary" sx={{ display: "block", mt: 1.5 }}>
-          SPH: −30 to +30 · CYL: −15 to +15 · AXIS: 0–180
+        <Typography variant="caption" color="text.secondary" sx={{ display: "block", mt: 1.25 }}>
+          SPH: −20.00 to +20.00 (0.25 steps) · CYL: −10.00 to +10.00 · AXIS: 0–180
         </Typography>
       </CardContent>
     </Card>

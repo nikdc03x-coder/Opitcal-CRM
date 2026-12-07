@@ -18,12 +18,6 @@ import {
   CircularProgress,
   Divider,
   Paper,
-  Table,
-  TableBody,
-  TableCell,
-  TableContainer,
-  TableHead,
-  TableRow,
   Grid,
   MenuItem,
   Stack,
@@ -41,6 +35,9 @@ import { Autocomplete, createFilterOptions } from "@mui/material";
 import { getFrames, getLenses } from "../services/catalogApi";
 import { CUSTOMER_AGE_ERROR, parseCustomerAge } from "../utils/customerAge";
 import { sortPurchases, sortPrescriptions } from "../utils/customerHistory";
+import OpticalPrescriptionFields, {
+  PrescriptionMeasurementInput,
+} from "../components/customers/OpticalPrescriptionFields";
 import { type FrameProduct, type LensProduct } from "../models/catalog";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 import {
@@ -95,24 +92,6 @@ type EyePrefix = (typeof eyePrefixes)[number];
 type Measure = (typeof measures)[number];
 type EyeKey = `${EyePrefix}_${Measure}`;
 type PrescriptionForm = Record<EyeKey, string>;
-const eyeGroups: { key: EyePrefix; title: string }[] = [
-  { key: "re_dist", title: "RE DIST" },
-  { key: "re_near", title: "RE NEAR" },
-  { key: "le_dist", title: "LE DIST" },
-  { key: "le_near", title: "LE NEAR" },
-];
-// Display powers in steps of 0.25.
-// Staff can search or pick a value from the dropdown.
-function powerOptions(min: number, max: number): string[] {
-  const values: string[] = [];
-  for (let quarter = min * 4; quarter <= max * 4; quarter++) {
-    const value = quarter / 4;
-    values.push(`${value > 0 ? "+" : ""}${value.toFixed(2)}`);
-  }
-  return values;
-}
-const sphOptions = powerOptions(-30, 30);
-const cylOptions = powerOptions(-15, 15);
 function toText(value: unknown): string {
   return value === null || value === undefined ? "" : String(value);
 }
@@ -787,101 +766,29 @@ export default function EditCustomerPage() {
                 </Alert>
                 {prescription && (
                   <>
-                    {/* Editable optical prescription grid, in the shop's preferred order. */}
-                    <TableContainer component={Paper} variant="outlined" sx={{ borderRadius: 2 }}>
-                      <Table size="small" sx={{ minWidth: 540 }}>
-                        <TableHead>
-                          <TableRow sx={{ bgcolor: "background.default" }}>
-                            <TableCell sx={{ fontWeight: 700 }}>Eye / Vision</TableCell>
-                            <TableCell sx={{ fontWeight: 700 }}>SPH</TableCell>
-                            <TableCell sx={{ fontWeight: 700 }}>CYL</TableCell>
-                            <TableCell sx={{ fontWeight: 700 }}>AXIS</TableCell>
-                          </TableRow>
-                        </TableHead>
-                        <TableBody>
-                          {eyeGroups.map((group) => {
-                            const sphKey: EyeKey = `${group.key}_sph`;
-                            const cylKey: EyeKey = `${group.key}_cyl`;
-                            const axisKey: EyeKey = `${group.key}_axis`;
-                            return (
-                              <TableRow key={group.key} hover>
-                                <TableCell sx={{ fontWeight: 700, whiteSpace: "nowrap" }}>
-                                  {group.title}
-                                </TableCell>
-                                <TableCell sx={{ minWidth: 145 }}>
-                                  <Autocomplete
-                                    freeSolo
-                                    size="small"
-                                    options={sphOptions}
-                                    openOnFocus
-                                    forcePopupIcon
-                                    clearOnBlur={false}
-                                    value={prescription[sphKey]}
-                                    inputValue={prescription[sphKey]}
-                                    onInputChange={(_, value, reason) => {
-                                      if (reason === "input" || reason === "clear") {
-                                        editEye(sphKey, value);
-                                      }
-                                    }}
-                                    onChange={(_, value) => editEye(sphKey, value ?? "")}
-                                    renderInput={(params) => (
-                                      <TextField {...params} placeholder="SPH" />
-                                    )}
-                                  />
-                                </TableCell>
-                                <TableCell sx={{ minWidth: 145 }}>
-                                  <Autocomplete
-                                    freeSolo
-                                    size="small"
-                                    options={cylOptions}
-                                    openOnFocus
-                                    forcePopupIcon
-                                    clearOnBlur={false}
-                                    value={prescription[cylKey]}
-                                    inputValue={prescription[cylKey]}
-                                    onInputChange={(_, value, reason) => {
-                                      if (reason === "input" || reason === "clear") {
-                                        editEye(cylKey, value);
-                                      }
-                                    }}
-                                    onChange={(_, value) => editEye(cylKey, value ?? "")}
-                                    renderInput={(params) => (
-                                      <TextField {...params} placeholder="CYL" />
-                                    )}
-                                  />
-                                </TableCell>
-                                <TableCell sx={{ minWidth: 115 }}>
-                                  <TextField
-                                    fullWidth
-                                    size="small"
-                                    placeholder="0–180"
-                                    value={prescription[axisKey]}
-                                    onChange={(event) =>
-                                      editEye(
-                                        axisKey,
-                                        event.target.value.replace(/\D/g, "").slice(0, 3),
-                                      )
-                                    }
-                                    slotProps={{
-                                      htmlInput: {
-                                        inputMode: "numeric",
-                                        "aria-label": `${group.title} AXIS`,
-                                      },
-                                    }}
-                                  />
-                                </TableCell>
-                              </TableRow>
-                            );
-                          })}
-                        </TableBody>
-                      </Table>
-                    </TableContainer>
+                    <OpticalPrescriptionFields
+                      renderField={(name, measure, options, label) => {
+                        const prefix = name.slice(0, 7) as "re_dist" | "re_near" | "le_dist" | "le_near";
+                        return (
+                          <PrescriptionMeasurementInput
+                            key={name}
+                            value={prescription[name]}
+                            onChange={(val) => editEye(name, val)}
+                            measure={measure}
+                            options={options}
+                            cylValue={prescription[`${prefix}_cyl`]}
+                            label={label}
+                            disabled={Boolean(saving)}
+                          />
+                        );
+                      }}
+                    />
                     <Button
                       variant="contained"
                       onClick={savePrescription}
                       disabled={Boolean(saving)}
                       startIcon={<SaveOutlined />}
-                      sx={{ alignSelf: "flex-start" }}
+                      sx={{ alignSelf: "flex-start", minHeight: 44 }}
                     >
                       {saving === "prescription" ? "Saving..." : "Save Selected Prescription"}
                     </Button>

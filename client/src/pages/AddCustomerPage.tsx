@@ -18,7 +18,6 @@ import {
   CardContent,
   Chip,
   CircularProgress,
-  Divider,
   Grid,
   Stepper,
   Step,
@@ -734,26 +733,31 @@ export default function AddCustomerPage() {
         ----------------------------------------- */}
 
             <OpticalPrescriptionFields
-              renderField={(name, measure, options, label) => (
-                <Controller
-                  key={name}
-                  name={name}
-                  control={control}
-                  render={({ field }) => (
-                    <PrescriptionMeasurementInput
-                      value={field.value}
-                      onChange={field.onChange}
-                      onBlur={field.onBlur}
-                      inputRef={field.ref}
-                      measure={measure}
-                      options={options}
-                      label={label}
-                      disabled={isSubmitting}
-                      error={errors[name]?.message}
-                    />
-                  )}
-                />
-              )}
+              renderField={(name, measure, options, label) => {
+                const prefix = name.slice(0, 7) as "re_dist" | "re_near" | "le_dist" | "le_near";
+                const cylVal = measure === "axis" ? getValues(`${prefix}_cyl`) : undefined;
+                return (
+                  <Controller
+                    key={name}
+                    name={name}
+                    control={control}
+                    render={({ field }) => (
+                      <PrescriptionMeasurementInput
+                        value={field.value}
+                        onChange={field.onChange}
+                        onBlur={field.onBlur}
+                        inputRef={field.ref}
+                        measure={measure}
+                        options={options}
+                        cylValue={cylVal}
+                        label={label}
+                        disabled={isSubmitting}
+                        error={errors[name]?.message}
+                      />
+                    )}
+                  />
+                );
+              }}
             />
           </>
         )}
@@ -1210,54 +1214,76 @@ export default function AddCustomerPage() {
               </Stack>
             );
           })()}
-        <Divider />
-        <Stack
-          direction={{ xs: "column-reverse", sm: "row" }}
-          spacing={1.5}
-          sx={{ justifyContent: "space-between", alignItems: { sm: "center" } }}
+        <Paper
+          elevation={4}
+          variant="outlined"
+          sx={{
+            position: "sticky",
+            bottom: { xs: "calc(64px + env(safe-area-inset-bottom))", md: 12 },
+            zIndex: (t) => t.zIndex.appBar - 1,
+            p: { xs: 1.25, sm: 1.75 },
+            borderRadius: 2.5,
+            bgcolor: "background.paper",
+          }}
         >
-          <Button variant="text" onClick={cancelCreation} disabled={isSubmitting}>
-            Cancel registration
-          </Button>
-          <Stack direction="row" spacing={1.5} sx={{ width: { xs: "100%", sm: "auto" } }}>
-            {activeStep > 0 && (
-              <Button
-                variant="outlined"
-                onClick={previousStep}
-                disabled={isSubmitting || stepChecking}
-                startIcon={<ArrowBackIosNewOutlined />}
-                sx={{ flex: { xs: 1, sm: "none" } }}
-              >
-                Back
-              </Button>
-            )}
-            {activeStep < 3 ? (
-              <Button
-                type="button"
-                variant="contained"
-                onClick={() => void nextStep()}
-                disabled={isSubmitting || stepChecking}
-                endIcon={<ArrowForwardOutlined />}
-                sx={{ flex: { xs: 1, sm: "none" }, minWidth: { xs: 0, sm: 170 } }}
-              >
-                Continue
-              </Button>
-            ) : (
-              <Button
-                type="submit"
-                variant="contained"
-                size="large"
-                disabled={isSubmitting || stepChecking}
-                startIcon={
-                  isSubmitting ? <CircularProgress size={18} color="inherit" /> : <SaveOutlined />
-                }
-                sx={{ flex: { xs: 1, sm: "none" }, minWidth: { xs: 0, sm: 185 }, fontWeight: 700 }}
-              >
-                {isSubmitting ? "Saving..." : "Save Customer"}
-              </Button>
-            )}
+          <Stack
+            direction={{ xs: "column-reverse", sm: "row" }}
+            spacing={1}
+            sx={{ justifyContent: "space-between", alignItems: { sm: "center" } }}
+          >
+            <Button
+              variant="text"
+              onClick={cancelCreation}
+              disabled={isSubmitting}
+              sx={{ minHeight: 40 }}
+            >
+              Cancel registration
+            </Button>
+            <Stack direction="row" spacing={1.25} sx={{ width: { xs: "100%", sm: "auto" } }}>
+              {activeStep > 0 && (
+                <Button
+                  variant="outlined"
+                  onClick={previousStep}
+                  disabled={isSubmitting || stepChecking}
+                  startIcon={<ArrowBackIosNewOutlined />}
+                  sx={{ flex: { xs: 1, sm: "none" }, minHeight: 44 }}
+                >
+                  Back
+                </Button>
+              )}
+              {activeStep < 3 ? (
+                <Button
+                  type="button"
+                  variant="contained"
+                  onClick={() => void nextStep()}
+                  disabled={isSubmitting || stepChecking}
+                  endIcon={<ArrowForwardOutlined />}
+                  sx={{ flex: { xs: 1, sm: "none" }, minWidth: { xs: 0, sm: 170 }, minHeight: 44 }}
+                >
+                  Continue
+                </Button>
+              ) : (
+                <Button
+                  type="submit"
+                  variant="contained"
+                  size="large"
+                  disabled={isSubmitting || stepChecking}
+                  startIcon={
+                    isSubmitting ? <CircularProgress size={18} color="inherit" /> : <SaveOutlined />
+                  }
+                  sx={{
+                    flex: { xs: 1, sm: "none" },
+                    minWidth: { xs: 0, sm: 185 },
+                    minHeight: 44,
+                    fontWeight: 700,
+                  }}
+                >
+                  {isSubmitting ? "Saving..." : "Save Customer"}
+                </Button>
+              )}
+            </Stack>
           </Stack>
-        </Stack>
+        </Paper>
       </Stack>
     </Box>
   );

@@ -17,6 +17,12 @@ type AuthResponse = {
   success: boolean;
   admin?: Admin;
   message?: string;
+  requiresTwoFactor?: boolean;
+  challengeId?: string;
+  maskedEmail?: string;
+  googleClientId?: string | null;
+  googleEnabled?: boolean;
+  whitelistEnforced?: boolean;
 };
 
 // Handle API errors even if the backend returns
@@ -66,11 +72,32 @@ async function authRequest(path: string, options: RequestInit = {}): Promise<Aut
   return data;
 }
 
-// Verify credentials and start a session.
+// Fetch public auth capabilities (Google Client ID & whitelist status).
+export function getAuthConfig() {
+  return authRequest("/config", { method: "GET" });
+}
+
+// Primary seamless Google OAuth login (no password, no 2FA for whitelisted users).
+export function loginWithGoogle(credential: string) {
+  return authRequest("/google", {
+    method: "POST",
+    body: JSON.stringify({ credential }),
+  });
+}
+
+// Fallback login: verify credentials (triggers 2FA OTP under strict whitelist).
 export function loginAdmin(username: string, password: string) {
   return authRequest("/login", {
     method: "POST",
     body: JSON.stringify({ username, password }),
+  });
+}
+
+// Complete fallback login with 6-digit email OTP.
+export function verifyTwoFactorLogin(challengeId: string, code: string) {
+  return authRequest("/login/verify-2fa", {
+    method: "POST",
+    body: JSON.stringify({ challengeId, code }),
   });
 }
 

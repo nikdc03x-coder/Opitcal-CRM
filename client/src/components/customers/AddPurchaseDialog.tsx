@@ -414,18 +414,22 @@ export default function AddPurchaseDialog({
             {values.prescriptionMode === "NEW" && (
               <>
                 <OpticalPrescriptionFields
-                  renderField={(name, measure, options, label) => (
-                    <PrescriptionMeasurementInput
-                      key={name}
-                      value={values.prescription[name]}
-                      onChange={(value) => editEye(name, value)}
-                      measure={measure}
-                      options={options}
-                      label={label}
-                      disabled={saving}
-                      error={errors[name]}
-                    />
-                  )}
+                  renderField={(name, measure, options, label) => {
+                    const prefix = name.slice(0, 7) as "re_dist" | "re_near" | "le_dist" | "le_near";
+                    return (
+                      <PrescriptionMeasurementInput
+                        key={name}
+                        value={values.prescription[name]}
+                        onChange={(value) => editEye(name, value)}
+                        measure={measure}
+                        options={options}
+                        cylValue={values.prescription[`${prefix}_cyl`]}
+                        label={label}
+                        disabled={saving}
+                        error={errors[name]}
+                      />
+                    );
+                  }}
                 />
                 <Typography variant="caption" color="text.secondary">
                   Leave all measurements blank if no new prescription needs to be recorded.

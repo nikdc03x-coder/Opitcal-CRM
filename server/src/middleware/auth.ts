@@ -5,6 +5,7 @@ import {
   clearSessionCookies,
   readSessionCookie,
   setReadProof,
+  setSessionCookies,
   validReadProof,
 } from "../utils/sessionCookie";
 import { clientOrigin } from "../config/authConfig";
@@ -65,7 +66,11 @@ export const requireAdmin: RequestHandler = async (req, res, next) => {
       return;
     }
 
-    setReadProof(res, token, admin.expiresAt);
+    if (admin.renewed) {
+      setSessionCookies(res, token, admin.expiresAt);
+    } else {
+      setReadProof(res, token, admin.expiresAt);
+    }
     res.locals.adminId = admin.id;
     res.locals.adminRole = admin.role;
     next();

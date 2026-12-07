@@ -1,6 +1,21 @@
 import type { AnalyticsFilters, AnalyticsHistorical, ExplorerSettings } from "../models/analytics";
 import { todayInIndia } from "./dates";
 
+export function currentQuarter(today: string): string {
+  const year = today.slice(0, 4);
+  const month = Number(today.slice(5, 7));
+  const q = Math.floor((month - 1) / 3) + 1;
+  return `${year}-Q${q}`;
+}
+
+export function currentFinancialYear(today: string): string {
+  const year = Number(today.slice(0, 4));
+  const month = Number(today.slice(5, 7));
+  const startYear = month >= 4 ? year : year - 1;
+  const endSuffix = String((startYear + 1) % 100).padStart(2, "0");
+  return `FY${startYear}-${endSuffix}`;
+}
+
 export function defaultAnalyticsFilters(): AnalyticsFilters {
   const today = todayInIndia();
   return {
@@ -9,6 +24,8 @@ export function defaultAnalyticsFilters(): AnalyticsFilters {
     from: `${today.slice(0, 7)}-01`,
     to: today,
     month: today.slice(0, 7),
+    quarter: currentQuarter(today),
+    financialYear: currentFinancialYear(today),
     year: today.slice(0, 4),
     top: "5",
   };
@@ -67,6 +84,104 @@ export function analyticsMoney(value: string | number | null | undefined): strin
   return `${text.startsWith("-") ? "−" : ""}₹${new Intl.NumberFormat("en-IN").format(BigInt(whole))}.${fraction.padEnd(2, "0").slice(0, 2)}`;
 }
 export const analyticsCount = (value: number) => value.toLocaleString("en-IN");
+
+const SHORT_MONTHS = [
+  "Jan",
+  "Feb",
+  "Mar",
+  "Apr",
+  "May",
+  "Jun",
+  "Jul",
+  "Aug",
+  "Sep",
+  "Oct",
+  "Nov",
+  "Dec",
+] as const;
+
+const FULL_MONTHS = [
+  "January",
+  "February",
+  "March",
+  "April",
+  "May",
+  "June",
+  "July",
+  "August",
+  "September",
+  "October",
+  "November",
+  "December",
+] as const;
+
+export function formatShortDate(ymd: string): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(ymd.trim());
+  if (!m) return ymd;
+  const monthIdx = Number(m[2]) - 1;
+  const day = Number(m[3]);
+  return `${day} ${SHORT_MONTHS[monthIdx] ?? m[2]} ${m[1]}`;
+}
+
+export function formatPeriodLabel(label: string): string {
+  const range = /^(\d{4}-\d{2}-\d{2})\s+to\s+(\d{4}-\d{2}-\d{2})$/.exec(label.trim());
+  if (range) {
+    return `${formatShortDate(range[1])} – ${formatShortDate(range[2])}`;
+  }
+  if (/^\d{4}-\d{2}-\d{2}$/.test(label.trim())) {
+    return formatShortDate(label.trim());
+  }
+  return label;
+}
+
+/**
+ * Converts backend bucket keys into clear, unambiguous human-readable labels:
+ * - "2025-11-W1" -> "Nov Week 1" (compact) / "November 2025 · Week 1" (full)
+ * - "2025-11"    -> "Nov 25" (compact)     / "November 2025" (full)
+ * - "2025-11-14" -> "14 Nov" (compact)     / "14 Nov 2025" (full)
+ * - "2025"       -> "2025"
+ */
+export function formatTrendLabel(label: string, compact = false): string {
+  const text = label.trim();
+
+  // Month-based week: YYYY-MM-W1..W5
+  const weekMatch = /^(\d{4})-(\d{2})-W([1-5])$/.exec(text);
+  if (weekMatch) {
+    const year = weekMatch[1];
+    const mIdx = Number(weekMatch[2]) - 1;
+    const wk = weekMatch[3];
+    const shortM = SHORT_MONTHS[mIdx] ?? weekMatch[2];
+    const fullM = FULL_MONTHS[mIdx] ?? weekMatch[2];
+    return compact ? `${shortM} Wk ${wk}` : `${fullM} ${year} — Week ${wk}`;
+  }
+
+  // Monthly: YYYY-MM
+  const monthMatch = /^(\d{4})-(\d{2})$/.exec(text);
+  if (monthMatch) {
+    const year = monthMatch[1];
+    const mIdx = Number(monthMatch[2]) - 1;
+    const shortM = SHORT_MONTHS[mIdx] ?? monthMatch[2];
+    const fullM = FULL_MONTHS[mIdx] ?? monthMatch[2];
+    return compact ? `${shortM} '${year.slice(2)}` : `${fullM} ${year}`;
+  }
+
+  // Daily: YYYY-MM-DD
+  const dayMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(text);
+  if (dayMatch) {
+    const year = dayMatch[1];
+    const mIdx = Number(dayMatch[2]) - 1;
+    const day = Number(dayMatch[3]);
+    const shortM = SHORT_MONTHS[mIdx] ?? dayMatch[2];
+    return compact ? `${day} ${shortM}` : `${day} ${shortM} ${year}`;
+  }
+
+  // Yearly: YYYY
+  if (/^\d{4}$/.test(text)) {
+    return text;
+  }
+
+  return text;
+}
 export function reportParams(
   filters: AnalyticsFilters,
   extra: Record<string, string | number | undefined> = {},
@@ -78,6 +193,8 @@ export function reportParams(
     params.to = filters.to;
   }
   if (filters.period === "selectedMonth") params.month = filters.month;
+  if (filters.period === "selectedQuarter") params.quarter = filters.quarter;
+  if (filters.period === "selectedFinancialYear") params.financialYear = filters.financialYear;
   if (filters.period === "selectedYear") params.year = filters.year;
   for (const key of [
     "brand",
@@ -91,6 +208,7 @@ export function reportParams(
     "lens",
     "mix",
     "top",
+    "trendGrain",
   ] as const)
     if (filters[key]) params[key] = filters[key];
   return params;

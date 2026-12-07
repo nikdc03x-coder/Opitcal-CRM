@@ -141,7 +141,7 @@ test("the shared prescription section renders all twelve fields and power contro
   assert.equal(fields.length, 12);
   assert.equal(new Set(fields).size, 12);
   assert.ok(html.includes("Right Eye") && html.includes("Left Eye"));
-  assert.equal((html.match(/role="combobox"/g) ?? []).length, 8);
+  assert.equal((html.match(/role="combobox"/g) ?? []).length, 12);
   assert.equal((html.match(/inputmode="numeric"/gi) ?? []).length, 4);
   assert.ok(html.includes("MuiAutocomplete-popupIndicator"));
 });

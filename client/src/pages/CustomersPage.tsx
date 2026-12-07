@@ -46,6 +46,7 @@ import RefreshOutlined from "@mui/icons-material/RefreshOutlined";
 import PeopleOutlineOutlined from "@mui/icons-material/PeopleOutlineOutlined";
 import PhoneOutlined from "@mui/icons-material/PhoneOutlined";
 import AddOutlined from "@mui/icons-material/AddOutlined";
+import WhatsAppIcon from "@mui/icons-material/WhatsApp";
 
 import { Link, useLocation, useSearchParams } from "react-router";
 
@@ -256,8 +257,12 @@ export default function CustomersPage() {
         <Card
           variant="outlined"
           sx={{
+            position: "sticky",
+            top: { xs: 60, md: 72 },
+            zIndex: (t) => t.zIndex.appBar - 1,
             borderRadius: 3,
             overflow: "visible",
+            bgcolor: "background.paper",
           }}
         >
           <CardContent
@@ -566,15 +571,58 @@ export default function CustomersPage() {
 
                     <ArrowForwardOutlined color="action" fontSize="small" />
                   </ListItemButton>
-                  <Button
-                    component={Link}
-                    to={customerDetailsUrl(customer.id, search, true)}
-                    startIcon={<AddOutlined />}
-                    aria-label={`New Purchase for ${customer.name}`}
-                    sx={{ flexShrink: 0, mx: 2, mb: { xs: 1, sm: 0 } }}
+                  <Stack
+                    direction="row"
+                    spacing={0.5}
+                    sx={{
+                      alignItems: "center",
+                      flexShrink: 0,
+                      px: { xs: 1.5, sm: 2 },
+                      pb: { xs: 1, sm: 0 },
+                    }}
                   >
-                    New Purchase
-                  </Button>
+                    {customer.mobNumber && /\d{4,}/.test(customer.mobNumber) && (
+                      <>
+                        <Tooltip title={`Call ${customer.name}`}>
+                          <IconButton
+                            component="a"
+                            href={`tel:${customer.mobNumber.replace(/[^\d+]/g, "")}`}
+                            aria-label={`Call ${customer.name}`}
+                            size="small"
+                            sx={{ width: 40, height: 40, border: 1, borderColor: "divider" }}
+                          >
+                            <PhoneOutlined fontSize="small" />
+                          </IconButton>
+                        </Tooltip>
+                        <Tooltip title={`WhatsApp ${customer.name}`}>
+                          <IconButton
+                            component="a"
+                            href={`https://wa.me/${(() => {
+                              const d = customer.mobNumber.replace(/\D/g, "");
+                              return d.length === 10 ? `91${d}` : d;
+                            })()}`}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            aria-label={`WhatsApp ${customer.name}`}
+                            size="small"
+                            color="success"
+                            sx={{ width: 40, height: 40, border: 1, borderColor: "divider" }}
+                          >
+                            <WhatsAppIcon fontSize="small" />
+                          </IconButton>
+                        </Tooltip>
+                      </>
+                    )}
+                    <Button
+                      component={Link}
+                      to={customerDetailsUrl(customer.id, search, true)}
+                      startIcon={<AddOutlined />}
+                      aria-label={`New Purchase for ${customer.name}`}
+                      sx={{ flexShrink: 0, minHeight: 40 }}
+                    >
+                      New Purchase
+                    </Button>
+                  </Stack>
                 </ListItem>
               ))}
             </List>
