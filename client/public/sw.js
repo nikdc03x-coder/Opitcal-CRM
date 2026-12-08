@@ -63,11 +63,7 @@ self.addEventListener("fetch", (event) => {
   if (url.origin !== self.location.origin) return;
 
   // Strictly NetworkOnly for API endpoints and public /r/:slug short-link redirects.
-  if (
-    url.pathname.startsWith("/api/") ||
-    url.pathname === "/r" ||
-    url.pathname.startsWith("/r/")
-  ) {
+  if (url.pathname.startsWith("/api/") || url.pathname === "/r" || url.pathname.startsWith("/r/")) {
     return;
   }
 

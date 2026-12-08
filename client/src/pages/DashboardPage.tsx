@@ -118,7 +118,10 @@ function KpiCard({ label, value, sublabel, icon, accent, loading, to }: KpiCardP
         }),
       })}
     >
-      <Stack direction="row" sx={{ alignItems: "center", justifyContent: "space-between", mb: 1.5 }}>
+      <Stack
+        direction="row"
+        sx={{ alignItems: "center", justifyContent: "space-between", mb: 1.5 }}
+      >
         <Typography
           variant="caption"
           color="text.secondary"
@@ -210,10 +213,7 @@ function QuickTile({ label, to, icon, accent }: QuickTileProps) {
           "border-color 180ms ease, background-color 180ms ease, transform 150ms ease, box-shadow 180ms ease",
         "&:hover": {
           borderColor: accent,
-          bgcolor:
-            theme.palette.mode === "dark"
-              ? alpha(accent, 0.08)
-              : alpha(accent, 0.035),
+          bgcolor: theme.palette.mode === "dark" ? alpha(accent, 0.08) : alpha(accent, 0.035),
           transform: "translateY(-2px)",
           boxShadow: `0 6px 18px -6px ${alpha(accent, 0.22)}`,
           "& .tile-arrow": {
@@ -226,7 +226,10 @@ function QuickTile({ label, to, icon, accent }: QuickTileProps) {
         },
       })}
     >
-      <Stack direction="row" sx={{ width: "100%", justifyContent: "space-between", alignItems: "center" }}>
+      <Stack
+        direction="row"
+        sx={{ width: "100%", justifyContent: "space-between", alignItems: "center" }}
+      >
         <Box
           sx={{
             width: 38,
@@ -328,13 +331,29 @@ export default function DashboardPage() {
   const [kpiLoading, setKpiLoading] = useState(true);
 
   // Selected period analytics state
-  const [chartOverview, setChartOverview] = useState<AnalyticsOverview | null>(null);
-  const [chartLoading, setChartLoading] = useState(true);
+  const [fetchedChartOverview, setFetchedChartOverview] = useState<AnalyticsOverview | null>(null);
+  const [fetchedChartLoading, setFetchedChartLoading] = useState(true);
+
+  const usingMonthCache = period === "month" && monthData !== null && refreshTick === 0;
+  const chartOverview = usingMonthCache ? monthData : fetchedChartOverview;
+  const chartLoading = usingMonthCache ? false : fetchedChartLoading;
+
+  function handleRefresh() {
+    setKpiLoading(true);
+    setFetchedChartLoading(true);
+    setRefreshTick((v) => v + 1);
+  }
+
+  function selectPeriod(next: PeriodKey) {
+    if (next !== period) {
+      setFetchedChartLoading(true);
+      setPeriod(next);
+    }
+  }
 
   // Fetch core KPI metrics in parallel using existing endpoints
   useEffect(() => {
     const controller = new AbortController();
-    setKpiLoading(true);
 
     Promise.allSettled([
       getAnalytics<AnalyticsOverview>(
@@ -367,13 +386,10 @@ export default function DashboardPage() {
   // Fetch analytics chart data for selected period
   useEffect(() => {
     if (period === "month" && monthData && refreshTick === 0) {
-      setChartOverview(monthData);
-      setChartLoading(false);
       return;
     }
 
     const controller = new AbortController();
-    setChartLoading(true);
 
     const params =
       period === "week"
@@ -385,14 +401,14 @@ export default function DashboardPage() {
     getAnalytics<AnalyticsOverview>(analyticsUrl("overview", params), controller.signal)
       .then((data) => {
         if (!controller.signal.aborted) {
-          setChartOverview(data);
+          setFetchedChartOverview(data);
         }
       })
       .catch(() => {
         // Keep previous data or empty state cleanly without noisy banners
       })
       .finally(() => {
-        if (!controller.signal.aborted) setChartLoading(false);
+        if (!controller.signal.aborted) setFetchedChartLoading(false);
       });
 
     return () => controller.abort();
@@ -444,9 +460,7 @@ export default function DashboardPage() {
       backgroundColor: tooltipBgColor,
       color: tooltipTextColor,
       fontSize: 12,
-      boxShadow: isDark
-        ? "0 8px 24px rgba(0, 0, 0, 0.55)"
-        : "0 8px 24px rgba(15, 23, 42, 0.12)",
+      boxShadow: isDark ? "0 8px 24px rgba(0, 0, 0, 0.55)" : "0 8px 24px rgba(15, 23, 42, 0.12)",
     },
     itemStyle: {
       color: tooltipTextColor,
@@ -540,7 +554,7 @@ export default function DashboardPage() {
               </Button>
               <Tooltip title="Refresh metrics">
                 <IconButton
-                  onClick={() => setRefreshTick((v) => v + 1)}
+                  onClick={handleRefresh}
                   aria-label="Refresh dashboard metrics"
                   sx={{
                     width: 40,
@@ -670,9 +684,7 @@ export default function DashboardPage() {
               label="Due Eye Checkups"
               value={dueReminders !== null ? analyticsCount(dueReminders) : "—"}
               sublabel={
-                dueReminders && dueReminders > 0
-                  ? "Tap to send reminders"
-                  : "All caught up"
+                dueReminders && dueReminders > 0 ? "Tap to send reminders" : "All caught up"
               }
               icon={<NotificationsActiveOutlined fontSize="small" />}
               accent="#059669"
@@ -748,9 +760,7 @@ export default function DashboardPage() {
                   p: 0.4,
                   borderRadius: 2,
                   bgcolor:
-                    t.palette.mode === "dark"
-                      ? alpha("#ffffff", 0.05)
-                      : alpha("#0f172a", 0.045),
+                    t.palette.mode === "dark" ? alpha("#ffffff", 0.05) : alpha("#0f172a", 0.045),
                 })}
               >
                 {(
@@ -767,11 +777,11 @@ export default function DashboardPage() {
                       component="div"
                       role="button"
                       tabIndex={0}
-                      onClick={() => setPeriod(item.key)}
+                      onClick={() => selectPeriod(item.key)}
                       onKeyDown={(e) => {
                         if (e.key === "Enter" || e.key === " ") {
                           e.preventDefault();
-                          setPeriod(item.key);
+                          selectPeriod(item.key);
                         }
                       }}
                       sx={{
@@ -801,16 +811,22 @@ export default function DashboardPage() {
                   p: 0.4,
                   borderRadius: 2,
                   bgcolor:
-                    t.palette.mode === "dark"
-                      ? alpha("#ffffff", 0.05)
-                      : alpha("#0f172a", 0.045),
+                    t.palette.mode === "dark" ? alpha("#ffffff", 0.05) : alpha("#0f172a", 0.045),
                 })}
               >
                 {(
                   [
-                    { key: "pie", label: "Pie", icon: <PieChartOutlineOutlined sx={{ fontSize: 16 }} /> },
+                    {
+                      key: "pie",
+                      label: "Pie",
+                      icon: <PieChartOutlineOutlined sx={{ fontSize: 16 }} />,
+                    },
                     { key: "bar", label: "Bar", icon: <BarChartOutlined sx={{ fontSize: 16 }} /> },
-                    { key: "line", label: "Line", icon: <ShowChartOutlined sx={{ fontSize: 16 }} /> },
+                    {
+                      key: "line",
+                      label: "Line",
+                      icon: <ShowChartOutlined sx={{ fontSize: 16 }} />,
+                    },
                   ] as const
                 ).map((item) => {
                   const active = chartType === item.key;
@@ -862,7 +878,11 @@ export default function DashboardPage() {
             <Skeleton variant="rounded" height={240} sx={{ borderRadius: 2 }} />
           ) : chartType === "pie" ? (
             mixItems.length === 0 ? (
-              <Typography variant="body2" color="text.secondary" sx={{ py: 6, textAlign: "center" }}>
+              <Typography
+                variant="body2"
+                color="text.secondary"
+                sx={{ py: 6, textAlign: "center" }}
+              >
                 No order mix data recorded for this period yet.
               </Typography>
             ) : (
@@ -914,7 +934,11 @@ export default function DashboardPage() {
                               : alpha("#0f172a", 0.025),
                         }}
                       >
-                        <Stack direction="row" spacing={1.25} sx={{ alignItems: "center", minWidth: 0 }}>
+                        <Stack
+                          direction="row"
+                          spacing={1.25}
+                          sx={{ alignItems: "center", minWidth: 0 }}
+                        >
                           <Box
                             sx={{
                               width: 10,
@@ -924,11 +948,19 @@ export default function DashboardPage() {
                               flexShrink: 0,
                             }}
                           />
-                          <Typography variant="body2" noWrap sx={{ fontWeight: 600, fontSize: "0.84rem" }}>
+                          <Typography
+                            variant="body2"
+                            noWrap
+                            sx={{ fontWeight: 600, fontSize: "0.84rem" }}
+                          >
                             {item.name}
                           </Typography>
                         </Stack>
-                        <Stack direction="row" spacing={1.25} sx={{ alignItems: "center", flexShrink: 0 }}>
+                        <Stack
+                          direction="row"
+                          spacing={1.25}
+                          sx={{ alignItems: "center", flexShrink: 0 }}
+                        >
                           <Typography
                             variant="body2"
                             sx={{ fontWeight: 700, fontVariantNumeric: "tabular-nums" }}
@@ -938,7 +970,11 @@ export default function DashboardPage() {
                           <Typography
                             variant="caption"
                             color="text.secondary"
-                            sx={{ minWidth: 38, textAlign: "right", fontVariantNumeric: "tabular-nums" }}
+                            sx={{
+                              minWidth: 38,
+                              textAlign: "right",
+                              fontVariantNumeric: "tabular-nums",
+                            }}
                           >
                             {item.share}%
                           </Typography>
@@ -977,9 +1013,7 @@ export default function DashboardPage() {
                   <RechartsTooltip
                     cursor={{ fill: alpha(theme.palette.primary.main, isDark ? 0.14 : 0.08) }}
                     formatter={(val: unknown) => [analyticsMoney(Number(val ?? 0)), "Revenue"]}
-                    labelFormatter={(_, payload) =>
-                      String(payload?.[0]?.payload?.fullLabel ?? "")
-                    }
+                    labelFormatter={(_, payload) => String(payload?.[0]?.payload?.fullLabel ?? "")}
                     {...chartTooltipStyles}
                   />
                   <Bar
@@ -1014,9 +1048,7 @@ export default function DashboardPage() {
                   />
                   <RechartsTooltip
                     formatter={(val: unknown) => [analyticsMoney(Number(val ?? 0)), "Revenue"]}
-                    labelFormatter={(_, payload) =>
-                      String(payload?.[0]?.payload?.fullLabel ?? "")
-                    }
+                    labelFormatter={(_, payload) => String(payload?.[0]?.payload?.fullLabel ?? "")}
                     {...chartTooltipStyles}
                   />
                   <Line

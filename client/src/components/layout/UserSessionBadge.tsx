@@ -1,13 +1,5 @@
 import { useState, type KeyboardEvent, type MouseEvent } from "react";
-import {
-  Box,
-  Chip,
-  Divider,
-  Popover,
-  Stack,
-  Typography,
-  alpha,
-} from "@mui/material";
+import { Box, Chip, Divider, Popover, Stack, Typography, alpha } from "@mui/material";
 import KeyboardArrowDownOutlined from "@mui/icons-material/KeyboardArrowDownOutlined";
 import LogoutOutlined from "@mui/icons-material/LogoutOutlined";
 import VerifiedUserOutlined from "@mui/icons-material/VerifiedUserOutlined";
@@ -29,11 +21,7 @@ function getInitials(name: string): string {
   return cleaned.slice(0, 2).toUpperCase();
 }
 
-export default function UserSessionBadge({
-  admin,
-  signingOut,
-  onSignOut,
-}: UserSessionBadgeProps) {
+export default function UserSessionBadge({ admin, signingOut, onSignOut }: UserSessionBadgeProps) {
   const [anchorEl, setAnchorEl] = useState<HTMLDivElement | null>(null);
   const open = Boolean(anchorEl);
 
@@ -85,7 +73,8 @@ export default function UserSessionBadge({
           userSelect: "none",
           minWidth: 0,
           maxWidth: { xs: 175, sm: 260, md: 300 },
-          transition: "border-color 180ms ease, background-color 180ms ease, transform 150ms ease, box-shadow 180ms ease",
+          transition:
+            "border-color 180ms ease, background-color 180ms ease, transform 150ms ease, box-shadow 180ms ease",
           "&:hover": {
             borderColor: "primary.main",
             bgcolor: alpha(theme.palette.primary.main, 0.06),
@@ -246,7 +235,11 @@ export default function UserSessionBadge({
             </Box>
           </Stack>
 
-          <Stack direction="row" spacing={1} sx={{ mt: 1.5, alignItems: "center", flexWrap: "wrap" }}>
+          <Stack
+            direction="row"
+            spacing={1}
+            sx={{ mt: 1.5, alignItems: "center", flexWrap: "wrap" }}
+          >
             <Chip
               size="small"
               icon={<VerifiedUserOutlined sx={{ fontSize: 14 }} />}

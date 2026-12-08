@@ -198,6 +198,23 @@ export async function sendMetaCloudApiReminder(options: MetaSendOptions): Promis
     };
   }
 
+  const claimed = await prisma.reminderAttempt.updateMany({
+    where: {
+      id: attemptId,
+      status: { in: ["PENDING", "FAILED"] },
+    },
+    data: {
+      status: "ACCEPTED",
+      channel: sendingChannel,
+      failureReason: null,
+      metaErrorCode: null,
+    },
+  });
+
+  if (claimed.count === 0) {
+    throw new HttpError("Attempt has already been sent or is currently sending.", 409);
+  }
+
   const messageToSend = options.customMessage?.trim() || attempt.messageContent;
   if (options.customMessage?.trim() && options.customMessage.trim() !== attempt.messageContent) {
     await prisma.reminderAttempt.update({

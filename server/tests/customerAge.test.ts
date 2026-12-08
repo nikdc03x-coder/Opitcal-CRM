@@ -50,6 +50,8 @@ async function customerStore(t: TestContext, age: number | null = null) {
     callback(prisma),
   );
   mockPrismaMethod(t, prisma.customer, "findFirst", async () => stored);
+  mockPrismaMethod(t, prisma.customer, "findMany", async () => []);
+  mockPrismaMethod(t, prisma.customer, "count", async () => 0);
   mockPrismaMethod(t, prisma.customer, "findUniqueOrThrow", async () => stored);
   mockPrismaMethod(
     t,
@@ -306,7 +308,13 @@ test("search still supports shared mobile numbers and name matching without age 
     { id: "two", mobNumber: "9876543210" },
   ];
   const search = mockPrismaMethod(t, prisma.customer, "findMany", async () => customers);
-  assert.deepEqual(await services.searchCustomers("9876543210", "Test"), customers);
+  mockPrismaMethod(t, prisma.customer, "count", async () => customers.length);
+  assert.deepEqual(await services.searchCustomers("9876543210", "Test"), {
+    customers,
+    totalCount: customers.length,
+    page: 1,
+    limit: 50,
+  });
   const query = search.mock.calls[0].arguments[0] as unknown as { where: unknown; select: object };
   assert.deepEqual(query.where, {
     shopId: "shop-1",

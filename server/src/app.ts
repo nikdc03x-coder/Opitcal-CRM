@@ -1,5 +1,6 @@
 import express from "express";
 import cors from "cors";
+import { rateLimit } from "express-rate-limit";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -92,8 +93,16 @@ app.use("/api", (_req, res, next) => {
   next();
 });
 
+const shortLinkLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  limit: 120,
+  standardHeaders: "draft-7",
+  legacyHeaders: false,
+  message: "Too many short-link requests. Please try again shortly.",
+});
+
 // Public short-link redirects (/r/:slug) — mounted outside auth & before SPA catch-all
-app.use("/r", shortLinkRoutes);
+app.use("/r", shortLinkLimiter, shortLinkRoutes);
 
 // Health checks don't require login.
 app.use("/api/health", healthRoutes);

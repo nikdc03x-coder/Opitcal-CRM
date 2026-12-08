@@ -174,6 +174,20 @@ export async function confirmManualReminderSend(params: ConfirmManualSendParams)
           eligibilityDate: parsedNextCheckup,
         },
       });
+      const nextMessage = renderReminderTemplate(
+        step1Template?.bodyText || DEFAULT_REMINDER_TEMPLATES[0].bodyText,
+        {
+          customerName: sequence.customer.name,
+          purchaseDate: sequence.purchaseRecord?.purchaseDate
+            ? formatShopDate(sequence.purchaseRecord.purchaseDate)
+            : undefined,
+          specsType: sequence.purchaseRecord?.specsType || undefined,
+          shopName,
+          reviewLink: shortVars.reviewLink,
+          instaLink: shortVars.instaLink,
+          stepNumber: 1,
+        },
+      );
       await prisma.reminderAttempt.create({
         data: {
           sequenceId: nextSeq.id,
@@ -182,7 +196,7 @@ export async function confirmManualReminderSend(params: ConfirmManualSendParams)
           status: "PENDING",
           scheduledFor: parsedNextCheckup,
           recipientPhone: sequence.customer.mobNumber || "",
-          messageContent: step1Template?.bodyText || DEFAULT_REMINDER_TEMPLATES[0].bodyText,
+          messageContent: nextMessage,
         },
       });
     }
@@ -253,6 +267,7 @@ export async function advanceSequenceAfterMetaApiSend(attemptId: string) {
         sequence.shop?.name && !sequence.shop.name.includes("Demo")
           ? sequence.shop.name
           : "Harshu Chasma Ghar";
+      const shortVars = await getShopShortLinkVariables(sequence.shopId);
       const renderedMessage = template
         ? renderReminderTemplate(template.bodyText, {
             customerName: sequence.customer.name,
@@ -261,6 +276,8 @@ export async function advanceSequenceAfterMetaApiSend(attemptId: string) {
               : undefined,
             specsType: sequence.purchaseRecord?.specsType || undefined,
             shopName,
+            reviewLink: shortVars.reviewLink,
+            instaLink: shortVars.instaLink,
             stepNumber: nextStep,
           })
         : `Eye checkup reminder follow up from ${shopName}`;

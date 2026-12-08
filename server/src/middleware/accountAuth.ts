@@ -5,9 +5,9 @@ import { HttpError } from "../utils/errors";
 
 // Settings never accepts the short-lived read proof: role/status changes take effect immediately.
 export const requireAccount: RequestHandler = async (req, res, next) => {
-  const account = await getAdminSession(readSessionCookie(req));
+  const account = await getAdminSession(readSessionCookie(req), { bypassCache: true });
   if (!account) {
-    clearSessionCookies(res);
+    clearSessionCookies(res, req);
     throw new HttpError("Please sign in again.", 401);
   }
   res.locals.account = account;

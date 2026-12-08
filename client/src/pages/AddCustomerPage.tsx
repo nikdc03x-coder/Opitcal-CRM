@@ -360,18 +360,16 @@ export default function AddCustomerPage() {
           : digits;
 
     if (!trimmedName || !/^[6-9]\d{9}$/.test(corePhone)) {
-      setIdentityMatch(null);
-      return;
+      const clearTimer = window.setTimeout(() => {
+        setIdentityMatch(null);
+      }, 0);
+      return () => window.clearTimeout(clearTimer);
     }
 
     const controller = new AbortController();
     const timer = window.setTimeout(async () => {
       try {
-        const result = await checkCustomerIdentityMatch(
-          trimmedName,
-          corePhone,
-          controller.signal,
-        );
+        const result = await checkCustomerIdentityMatch(trimmedName, corePhone, controller.signal);
         if (!controller.signal.aborted) {
           setIdentityMatch(result);
         }
@@ -825,10 +823,8 @@ export default function AddCustomerPage() {
                   identityMatch.familyMatches.length > 0 && (
                     <Alert severity="info" variant="outlined" sx={{ mt: 2, borderRadius: 2 }}>
                       Family member profile — shares phone with{" "}
-                      <strong>
-                        {identityMatch.familyMatches.map((m) => m.name).join(", ")}
-                      </strong>
-                      , will be saved as a separate person.
+                      <strong>{identityMatch.familyMatches.map((m) => m.name).join(", ")}</strong>,
+                      will be saved as a separate person.
                     </Alert>
                   )}
               </CardContent>

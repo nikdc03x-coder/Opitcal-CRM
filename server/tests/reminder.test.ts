@@ -25,6 +25,12 @@ import {
   verifyMetaWebhookHandshake,
   verifyMetaSignature,
 } from "../src/services/metaWhatsAppWebhookService";
+import {
+  bulkCancelSequencesSchema,
+  parseReminderBody,
+  parseReminderUuid,
+  reminderSequencesQuerySchema,
+} from "../src/validators/reminderValidator";
 
 // Scenario 1: Mid-month purchase date 6 calendar months check
 test("Scenario 1: Mid-month purchase date evaluates to exactly 6 calendar months later", () => {
@@ -381,4 +387,42 @@ test("Scenario 27: getPublicAppBaseUrl flags localhost and renderReminderTemplat
     if (prevPublic === undefined) delete process.env.PUBLIC_APP_URL;
     else process.env.PUBLIC_APP_URL = prevPublic;
   }
+});
+
+// Scenario 28: Meta webhook signature fails closed in production when appSecret is unset
+test("Scenario 28: verifyMetaSignature fails closed in production without an app secret", () => {
+  const prevNodeEnv = process.env.NODE_ENV;
+  const prevAppSecret = process.env.META_WHATSAPP_APP_SECRET;
+  const prevWaSecret = process.env.META_WA_APP_SECRET;
+  try {
+    delete process.env.META_WHATSAPP_APP_SECRET;
+    delete process.env.META_WA_APP_SECRET;
+    process.env.NODE_ENV = "production";
+    assert.equal(verifyMetaSignature('{"entry":[]}'), false);
+
+    process.env.META_WA_APP_SECRET = "test-secret";
+    assert.equal(verifyMetaSignature('{"entry":[]}', "sha256=not-hex"), false);
+  } finally {
+    if (prevNodeEnv === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = prevNodeEnv;
+    if (prevAppSecret === undefined) delete process.env.META_WHATSAPP_APP_SECRET;
+    else process.env.META_WHATSAPP_APP_SECRET = prevAppSecret;
+    if (prevWaSecret === undefined) delete process.env.META_WA_APP_SECRET;
+    else process.env.META_WA_APP_SECRET = prevWaSecret;
+  }
+});
+
+// Scenario 29: Reminder validators reject invalid UUIDs, enums, and oversized bulk arrays
+test("Scenario 29: reminder validators reject invalid UUIDs, status enums, and oversized bulkCancel", () => {
+  assert.throws(() => parseReminderUuid("not-a-uuid", "sequence ID"), /Invalid sequence ID/);
+  assert.throws(
+    () => parseReminderBody(reminderSequencesQuerySchema, { status: "BOGUS" }, "invalid"),
+    /Invalid/,
+  );
+  assert.throws(
+    () => parseReminderBody(bulkCancelSequencesSchema, { sequenceIds: [] }, "empty"),
+    /at least 1|too_small|Small|Invalid|empty/i,
+  );
+  const validId = "10000000-0000-4000-8000-000000000001";
+  assert.equal(parseReminderUuid(validId, "sequence ID"), validId);
 });

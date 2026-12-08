@@ -53,11 +53,12 @@ export const requireAdmin: RequestHandler = async (req, res, next) => {
       if (cached) {
         res.locals.adminId = cached.id;
         res.locals.adminRole = cached.role;
+        res.locals.adminUsername = cached.username;
         next();
         return;
       }
     }
-    const admin = await getAdminSession(token);
+    const admin = await getAdminSession(token, { bypassCache: true });
 
     if (!admin || !token) {
       clearSessionCookies(res, req);
@@ -75,6 +76,7 @@ export const requireAdmin: RequestHandler = async (req, res, next) => {
     }
     res.locals.adminId = admin.id;
     res.locals.adminRole = admin.role;
+    res.locals.adminUsername = admin.username;
     next();
   } catch (error) {
     next(error);

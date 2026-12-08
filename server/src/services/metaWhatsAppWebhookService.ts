@@ -33,12 +33,16 @@ export function verifyMetaWebhookHandshake(query: WebhookVerificationQuery): str
 export function verifyMetaSignature(rawBody: string, signatureHeader?: string): boolean {
   const appSecret = getMetaWhatsAppConfig().appSecret;
   if (!appSecret) {
-    return true; // Optional if secret not provided in development
+    // Fail closed in production; allow unsigned payloads only in local dev/test without a secret.
+    return process.env.NODE_ENV !== "production";
   }
   if (!signatureHeader || !signatureHeader.startsWith("sha256=")) {
     return false;
   }
   const signature = signatureHeader.substring(7);
+  if (!/^[a-f0-9]{64}$/i.test(signature)) {
+    return false;
+  }
   const hmac = crypto.createHmac("sha256", appSecret).update(rawBody).digest("hex");
   const sigBuf = Buffer.from(signature, "hex");
   const hmacBuf = Buffer.from(hmac, "hex");
@@ -56,7 +60,7 @@ export function verifyMetaSignature(rawBody: string, signatureHeader?: string): 
 export async function processMetaWebhookEvent(
   payload: any,
 ): Promise<{ handled: boolean; detail?: string }> {
-  if (payload.object !== "whatsapp_business_account") {
+  if (!payload || typeof payload !== "object" || payload.object !== "whatsapp_business_account") {
     return { handled: false, detail: "Not a whatsapp_business_account payload" };
   }
 
@@ -117,15 +121,20 @@ export async function processMetaWebhookEvent(
           .filter(Boolean);
 
         for (const msg of messages) {
-          const fromNumber = msg.from; // e.g. "919876543210"
-          const textBody = (msg.text?.body || "").trim().toUpperCase();
+          const fromNumber = typeof msg?.from === "string" ? msg.from.trim() : "";
+          if (!fromNumber) continue;
+          const textBody = (typeof msg.text?.body === "string" ? msg.text.body : "")
+            .trim()
+            .toUpperCase();
           const words = textBody.split(/\s+/);
 
           if (keywords.some((kw) => textBody === kw || words.includes(kw))) {
-            // Look up customer by mobNumber matching this number
+            // Opt out every active customer profile sharing this WhatsApp mobile number.
             const cleanPhone = fromNumber.replace(/^91/, "");
-            const customer = await prisma.customer.findFirst({
+            const matchingCustomers = await prisma.customer.findMany({
               where: {
+                isActive: true,
+                deletedAt: null,
                 OR: [
                   { mobNumber: fromNumber },
                   { mobNumber: cleanPhone },
@@ -133,43 +142,46 @@ export async function processMetaWebhookEvent(
                   { mobNumber: `+91${cleanPhone}` },
                 ],
               },
+              select: { id: true },
             });
 
-            if (customer) {
-              // Record opt-out
-              await prisma.customerCommunicationConsent.upsert({
-                where: { customerId: customer.id },
-                create: {
-                  customerId: customer.id,
-                  status: "OPTED_OUT",
-                  source: "WHATSAPP_INBOUND_STOP",
-                  notes: `Customer sent '${textBody}' via WhatsApp`,
-                  optedOutAt: new Date(),
-                },
-                update: {
-                  status: "OPTED_OUT",
-                  source: "WHATSAPP_INBOUND_STOP",
-                  notes: `Customer sent '${textBody}' via WhatsApp`,
-                  optedOutAt: new Date(),
-                },
-              });
+            if (matchingCustomers.length > 0) {
+              const customerIds = matchingCustomers.map((c) => c.id);
+              const now = new Date();
+              for (const customer of matchingCustomers) {
+                await prisma.customerCommunicationConsent.upsert({
+                  where: { customerId: customer.id },
+                  create: {
+                    customerId: customer.id,
+                    status: "OPTED_OUT",
+                    source: "WHATSAPP_INBOUND_STOP",
+                    notes: `Customer sent '${textBody}' via WhatsApp`,
+                    optedOutAt: now,
+                  },
+                  update: {
+                    status: "OPTED_OUT",
+                    source: "WHATSAPP_INBOUND_STOP",
+                    notes: `Customer sent '${textBody}' via WhatsApp`,
+                    optedOutAt: now,
+                  },
+                });
+              }
 
-              // Cancel any active sequences
               await prisma.reminderSequence.updateMany({
                 where: {
-                  customerId: customer.id,
+                  customerId: { in: customerIds },
                   status: { in: ["SCHEDULED", "IN_PROGRESS", "PAUSED"] },
                 },
                 data: {
                   status: "CANCELLED",
-                  cancelledAt: new Date(),
+                  cancelledAt: now,
                   cancellationReason: "CUSTOMER_OPT_OUT",
                 },
               });
 
               await prisma.reminderAttempt.updateMany({
                 where: {
-                  sequence: { customerId: customer.id },
+                  sequence: { customerId: { in: customerIds } },
                   status: "PENDING",
                 },
                 data: { status: "CANCELLED" },

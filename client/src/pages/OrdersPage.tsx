@@ -269,7 +269,10 @@ export default function OrdersPage() {
     wasOverdue: boolean,
   ): OrderCounts | null {
     if (!previous) return previous;
-    const keyMap: Record<OrderStatus, keyof Pick<OrderCounts, "placed" | "processing" | "ready" | "delivered" | "cancelled">> = {
+    const keyMap: Record<
+      OrderStatus,
+      keyof Pick<OrderCounts, "placed" | "processing" | "ready" | "delivered" | "cancelled">
+    > = {
       PLACED: "placed",
       PROCESSING: "processing",
       READY: "ready",
@@ -297,8 +300,12 @@ export default function OrdersPage() {
       if (!prev) return prev;
       const matchesFilter =
         filter === "ALL" ||
-        (filter === "ACTIVE" && (nextStatus === "PLACED" || nextStatus === "PROCESSING" || nextStatus === "READY")) ||
-        (filter === "OVERDUE" && overdue && nextStatus !== "DELIVERED" && nextStatus !== "CANCELLED") ||
+        (filter === "ACTIVE" &&
+          (nextStatus === "PLACED" || nextStatus === "PROCESSING" || nextStatus === "READY")) ||
+        (filter === "OVERDUE" &&
+          overdue &&
+          nextStatus !== "DELIVERED" &&
+          nextStatus !== "CANCELLED") ||
         filter === nextStatus;
 
       const updatedOrders = matchesFilter

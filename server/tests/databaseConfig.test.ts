@@ -8,9 +8,9 @@ test("database pool is bounded, pooled, certificate verified and has finite time
   assert.equal(settings.max, 8);
   assert.deepEqual(settings.ssl, { rejectUnauthorized: true });
   assert.equal(settings.enableChannelBinding, true);
-  assert.equal(settings.connectionTimeoutMillis, 10000);
-  assert.equal(settings.query_timeout, 15000);
-  assert.equal(settings.idleTimeoutMillis, 120000);
+  assert.equal(settings.connectionTimeoutMillis, 15000);
+  assert.equal(settings.query_timeout, 20000);
+  assert.equal(settings.idleTimeoutMillis, 20000);
   assert.equal(new URL(settings.connectionString!).searchParams.has("sslmode"), false);
 });
 

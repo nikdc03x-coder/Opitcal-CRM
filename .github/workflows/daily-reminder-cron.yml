@@ -1,0 +1,28 @@
+name: Daily Eye Checkup Reminder Sync
+
+on:
+  schedule:
+    # 09:00 IST (UTC+5:30) = 03:30 UTC daily
+    - cron: "30 3 * * *"
+  workflow_dispatch:
+
+jobs:
+  trigger-reminder-cron:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Trigger Optical CRM reminder eligibility sync
+        env:
+          APP_URL: ${{ secrets.APP_URL }}
+          REMINDER_JOB_SECRET: ${{ secrets.REMINDER_JOB_SECRET }}
+        run: |
+          if [ -z "$APP_URL" ] || [ -z "$REMINDER_JOB_SECRET" ]; then
+            echo "Missing APP_URL or REMINDER_JOB_SECRET repository secret."
+            exit 1
+          fi
+          TARGET_URL="${APP_URL%/}/api/reminders/cron"
+          curl --silent --show-error --fail-with-body \
+            --max-time 60 \
+            -X POST "$TARGET_URL" \
+            -H "Authorization: Bearer ${REMINDER_JOB_SECRET}" \
+            -H "Content-Type: application/json"

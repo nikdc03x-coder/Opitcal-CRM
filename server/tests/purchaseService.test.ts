@@ -136,19 +136,16 @@ test("new purchase belongs to the selected active shop customer and exact linked
 
 test("missing customers and foreign prescriptions are rejected before saving a purchase", async (t) => {
   const { prisma, service, customer } = await setup(t);
-  const transaction = mockPrismaMethod(t, prisma, "$transaction", () =>
-    assert.fail("Missing customers cannot start a write"),
+  const tx = {
+    prescription: { findFirst: async () => null },
+    customerRecord: { create: () => assert.fail("Missing or foreign records must never be saved") },
+  };
+  mockPrismaMethod(t, prisma, "$transaction", async (callback: (tx: unknown) => unknown) =>
+    callback({ customer: prisma.customer, ...tx }),
   );
   customer.mock.mockImplementation(async () => null);
   assert.equal(await service.addCustomerPurchase(customerId, input), null);
   customer.mock.mockImplementation(async () => ({ id: customerId, shopId: "shop-1" }));
-  const tx = {
-    prescription: { findFirst: async () => null },
-    customerRecord: { create: () => assert.fail("Foreign prescriptions must never be linked") },
-  };
-  transaction.mock.mockImplementation(async (callback: (tx: unknown) => unknown) =>
-    callback({ customer: prisma.customer, ...tx }),
-  );
   await assert.rejects(
     service.addCustomerPurchase(customerId, input),
     (error: unknown) =>

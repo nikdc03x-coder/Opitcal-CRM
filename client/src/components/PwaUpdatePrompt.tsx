@@ -94,7 +94,10 @@ export default function PwaUpdatePrompt() {
   };
 
   return (
-    <Snackbar open={updateWaiting !== null} anchorOrigin={{ vertical: "bottom", horizontal: "center" }}>
+    <Snackbar
+      open={updateWaiting !== null}
+      anchorOrigin={{ vertical: "bottom", horizontal: "center" }}
+    >
       <Alert
         severity="info"
         variant="filled"

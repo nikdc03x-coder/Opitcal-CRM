@@ -342,9 +342,7 @@ export default function EyeCheckupRemindersPage() {
       if (results[4].status === "fulfilled") {
         setSequences(results[4].value);
       } else {
-        failures.push(
-          results[4].reason instanceof Error ? results[4].reason.message : "Sequences",
-        );
+        failures.push(results[4].reason instanceof Error ? results[4].reason.message : "Sequences");
       }
 
       if (results[5].status === "fulfilled") {

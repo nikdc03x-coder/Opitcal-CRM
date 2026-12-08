@@ -377,10 +377,11 @@ test("DELETE order endpoint returns the removed ID and actionable missing/confli
   const { prisma } = await setup(t);
   const { Prisma } = await import("../src/generated/prisma/client");
   const { default: routes } = await import("../src/routes/orderRoutes");
+  const orderId = "10000000-0000-4000-8000-000000000001";
   let exists = true;
   const tx = {
     order: {
-      findFirst: async () => (exists ? { id: "order-1" } : null),
+      findFirst: async () => (exists ? { id: orderId } : null),
       deleteMany: async () => {
         exists = false;
         return { count: 1 };
@@ -399,11 +400,14 @@ test("DELETE order endpoint returns the removed ID and actionable missing/confli
   app.use(errorHandler);
   const server = app.listen(0, "127.0.0.1");
   await once(server, "listening");
-  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/orders/order-1`;
+  const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}/orders`;
+  const url = `${baseUrl}/${orderId}`;
   try {
+    const invalidId = await fetch(`${baseUrl}/not-a-uuid`, { method: "DELETE" });
+    assert.equal(invalidId.status, 400);
     const removed = await fetch(url, { method: "DELETE" });
     assert.equal(removed.status, 200);
-    assert.deepEqual(await removed.json(), { success: true, data: { id: "order-1" } });
+    assert.deepEqual(await removed.json(), { success: true, data: { id: orderId } });
     assert.equal((await fetch(url, { method: "DELETE" })).status, 404);
     for (const code of ["P2034", "P2003"]) {
       transaction.mock.mockImplementation(async () => {

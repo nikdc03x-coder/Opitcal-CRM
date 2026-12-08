@@ -3,7 +3,7 @@ import { prisma } from "../config/database";
 import { AUTH_TRANSACTION_OPTIONS, SESSION_AGE_MS } from "../config/authConfig";
 import { getWhitelistedUser, googleClientId, normalizeEmail } from "../config/whitelistConfig";
 import { hashSessionToken } from "../utils/sessionCookie";
-import { hashPassword } from "./authService";
+import { cacheAdminSession, hashPassword, invalidateSessionCacheByToken } from "./authService";
 import { HttpError } from "../utils/errors";
 
 type GoogleTokenInfo = {
@@ -132,6 +132,16 @@ export async function loginWithGoogle(idToken: string, previousToken?: string) {
 
     return existing;
   }, AUTH_TRANSACTION_OPTIONS);
+
+  invalidateSessionCacheByToken(previousToken);
+  cacheAdminSession(token, {
+    id: account.id,
+    username: account.username,
+    email: account.email,
+    role: allowed.role,
+    accessLevel: allowed.accessLevel,
+    expiresAt,
+  });
 
   return {
     token,

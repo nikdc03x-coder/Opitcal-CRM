@@ -46,6 +46,17 @@ export function invalidateSessionCacheByAdminId(adminId: number): void {
   }
 }
 
+export function cacheAdminSession(
+  token: string,
+  entry: Omit<CachedAdminSession, "cachedUntil">,
+): void {
+  if (!/^[0-9a-f]{64}$/.test(token)) return;
+  writeSessionCache(hashSessionToken(token), {
+    ...entry,
+    cachedUntil: Math.min(entry.expiresAt.getTime(), Date.now() + SESSION_CACHE_TTL_MS),
+  });
+}
+
 function writeSessionCache(tokenHash: string, entry: CachedAdminSession): void {
   if (sessionCache.size >= SESSION_CACHE_MAX_ENTRIES) {
     const oldestKey = sessionCache.keys().next().value;
@@ -144,6 +155,18 @@ export async function createSessionForAdmin(adminId: number, previousToken?: str
   }, AUTH_TRANSACTION_OPTIONS);
 
   invalidateSessionCacheByToken(previousToken);
+  const whitelisted = getWhitelistedUser(account.email);
+  const resolvedRole = whitelisted ? whitelisted.role : account.role;
+  const resolvedAccessLevel =
+    whitelisted?.accessLevel ?? (account.role === "ADMIN" ? "SUPER_ADMIN" : "MANAGER");
+  cacheAdminSession(token, {
+    id: account.id,
+    username: account.username,
+    email: account.email,
+    role: resolvedRole,
+    accessLevel: resolvedAccessLevel,
+    expiresAt,
+  });
   return {
     token,
     id: account.id,
@@ -185,6 +208,18 @@ export async function loginAdmin(username: string, password: string, previousTok
     });
   }, AUTH_TRANSACTION_OPTIONS);
   invalidateSessionCacheByToken(previousToken);
+  const whitelisted = getWhitelistedUser(admin.email);
+  const resolvedRole = whitelisted ? whitelisted.role : admin.role;
+  const resolvedAccessLevel =
+    whitelisted?.accessLevel ?? (admin.role === "ADMIN" ? "SUPER_ADMIN" : "MANAGER");
+  cacheAdminSession(token, {
+    id: admin.id,
+    username: admin.username,
+    email: admin.email,
+    role: resolvedRole,
+    accessLevel: resolvedAccessLevel,
+    expiresAt,
+  });
   return {
     token,
     id: admin.id,
@@ -217,7 +252,7 @@ export function getCachedAdminSession(token?: string) {
   return null;
 }
 
-export async function getAdminSession(token?: string) {
+export async function getAdminSession(token?: string, options: { bypassCache?: boolean } = {}) {
   if (!token || !/^[0-9a-f]{64}$/.test(token)) {
     return null;
   }
@@ -225,20 +260,22 @@ export async function getAdminSession(token?: string) {
   const tokenHash = hashSessionToken(token);
   const now = Date.now();
 
-  const cached = sessionCache.get(tokenHash);
-  if (cached) {
-    if (cached.cachedUntil > now && cached.expiresAt.getTime() > now) {
-      return {
-        id: cached.id,
-        username: cached.username,
-        email: cached.email,
-        role: cached.role,
-        accessLevel: cached.accessLevel,
-        expiresAt: cached.expiresAt,
-        renewed: false,
-      };
+  if (!options.bypassCache) {
+    const cached = sessionCache.get(tokenHash);
+    if (cached) {
+      if (cached.cachedUntil > now && cached.expiresAt.getTime() > now) {
+        return {
+          id: cached.id,
+          username: cached.username,
+          email: cached.email,
+          role: cached.role,
+          accessLevel: cached.accessLevel,
+          expiresAt: cached.expiresAt,
+          renewed: false,
+        };
+      }
+      sessionCache.delete(tokenHash);
     }
-    sessionCache.delete(tokenHash);
   }
 
   const session = await prisma.adminSession.findUnique({

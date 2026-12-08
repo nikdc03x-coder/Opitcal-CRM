@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { prisma } from "../config/database";
 import { AUTH_TRANSACTION_OPTIONS } from "../config/authConfig";
 import type { Prisma } from "../generated/prisma/client";
-import { hashPassword, verifyPassword } from "./authService";
+import { hashPassword, invalidateSessionCacheByAdminId, verifyPassword } from "./authService";
 import { hashSessionToken } from "../utils/sessionCookie";
 import { HttpError } from "../utils/errors";
 import { sendResetEmail, requireResetEmailConfig } from "./resetEmailService";
@@ -92,6 +92,7 @@ export async function validateResetToken(token: string) {
 export async function completePasswordReset(token: string, password: string) {
   await validateResetToken(token);
   const passwordHash = await hashPassword(password);
+  let targetAdminId: number | null = null;
   await prisma.$transaction(async (tx) => {
     const reset = await tx.passwordResetToken.findUnique({
       where: { tokenHash: hashSessionToken(token) },
@@ -104,7 +105,9 @@ export async function completePasswordReset(token: string, password: string) {
     if (consumed.count !== 1) throw invalidReset();
     await tx.admin.update({ where: { id: reset.adminId }, data: { passwordHash } });
     await revokeCredentials(tx, reset.adminId);
+    targetAdminId = reset.adminId;
   }, AUTH_TRANSACTION_OPTIONS);
+  if (targetAdminId !== null) invalidateSessionCacheByAdminId(targetAdminId);
 }
 
 export async function changePassword(id: number, currentPassword: string, newPassword: string) {
@@ -121,6 +124,7 @@ export async function changePassword(id: number, currentPassword: string, newPas
     });
     await revokeCredentials(tx, id);
   }, AUTH_TRANSACTION_OPTIONS);
+  invalidateSessionCacheByAdminId(id);
 }
 
 export async function updateProfile(
@@ -173,8 +177,10 @@ export async function saveUser(actorId: number, input: z.infer<typeof userSchema
       target.isActive !== input.isActive ||
       target.email !== input.email ||
       target.username !== input.username
-    )
+    ) {
       await revokeCredentials(tx, id);
+      invalidateSessionCacheByAdminId(id);
+    }
     return updated;
   }, AUTH_TRANSACTION_OPTIONS);
 }

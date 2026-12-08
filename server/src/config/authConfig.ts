@@ -1,3 +1,5 @@
+import { timingSafeEqual } from "node:crypto";
+
 export const SESSION_AGE_MS = 30 * 24 * 60 * 60 * 1000;
 export const SESSION_RENEW_THRESHOLD_MS = 15 * 24 * 60 * 60 * 1000;
 export const READ_PROOF_AGE_MS = 30 * 1000;
@@ -83,4 +85,15 @@ export function isAllowedOrigin(
   }
 
   return false;
+}
+
+export function hasValidJobSecret(authHeader: string | undefined): boolean {
+  const header = authHeader ?? "";
+  const jobSecret = process.env.REMINDER_JOB_SECRET ?? "";
+  const expected = `Bearer ${jobSecret}`;
+  return (
+    jobSecret.length >= 16 &&
+    header.length === expected.length &&
+    timingSafeEqual(Buffer.from(header), Buffer.from(expected))
+  );
 }

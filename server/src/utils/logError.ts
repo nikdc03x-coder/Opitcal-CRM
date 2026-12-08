@@ -47,6 +47,10 @@ export function extractErrorCode(error: unknown): string | undefined {
 export function logError(operation: string, error: unknown): void {
   const code = extractErrorCode(error) ?? "UNEXPECTED";
   const name = error instanceof Error ? error.name : typeof error;
+  if (name === "PrismaClientKnownRequestError") {
+    console.error(operation, { code, name, message: "Database request error." });
+    return;
+  }
   const rawMessage =
     error instanceof Error
       ? error.message

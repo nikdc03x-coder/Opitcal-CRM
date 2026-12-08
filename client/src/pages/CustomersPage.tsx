@@ -242,7 +242,11 @@ export default function CustomersPage() {
               Customers
             </Typography>
 
-            <Stack direction="row" spacing={1} sx={{ mt: 0.75, alignItems: "center", flexWrap: "wrap" }}>
+            <Stack
+              direction="row"
+              spacing={1}
+              sx={{ mt: 0.75, alignItems: "center", flexWrap: "wrap" }}
+            >
               <Typography variant="body2" color="text.secondary">
                 Find customers and manage their optical records.
               </Typography>
@@ -602,7 +606,9 @@ export default function CustomersPage() {
                           </Typography>
 
                           {customer.mobNumber &&
-                            sharedPhoneSet.has(customer.mobNumber.replace(/\D/g, "").slice(-10)) && (
+                            sharedPhoneSet.has(
+                              customer.mobNumber.replace(/\D/g, "").slice(-10),
+                            ) && (
                               <Chip
                                 size="small"
                                 variant="outlined"

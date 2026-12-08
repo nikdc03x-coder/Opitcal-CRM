@@ -1,6 +1,11 @@
 import { prisma } from "../config/database";
-import { calculateSixMonthEligibility, DEFAULT_REMINDER_TEMPLATES } from "./reminderUtils";
-import { shopToday, shopAddDays } from "../utils/date";
+import {
+  calculateSixMonthEligibility,
+  DEFAULT_REMINDER_TEMPLATES,
+  renderReminderTemplate,
+} from "./reminderUtils";
+import { getShopShortLinkVariables } from "./shortLinkService";
+import { shopToday, shopAddDays, formatShopDate } from "../utils/date";
 
 export interface SyncReminderOptions {
   shopId: string;
@@ -93,7 +98,7 @@ export async function syncReminderEligibility(
   const activeCustomerIds = Array.from(
     new Set(activeSequences.filter((s) => s.purchaseRecordId).map((s) => s.customerId)),
   );
-  const latestPurchaseByCustomer = new Map<string, { id: string; date: Date }>();
+  const latestPurchaseByCustomer = new Map<string, { id: string; date: Date; createdAt: Date }>();
   if (activeCustomerIds.length > 0) {
     const recentRecords = await prisma.customerRecord.findMany({
       where: {
@@ -101,12 +106,16 @@ export async function syncReminderEligibility(
         deletedAt: null,
         purchaseDate: { not: null },
       },
-      select: { id: true, customerId: true, purchaseDate: true },
+      select: { id: true, customerId: true, purchaseDate: true, createdAt: true },
       orderBy: [{ purchaseDate: "desc" }, { createdAt: "desc" }],
     });
     for (const rec of recentRecords) {
       if (rec.purchaseDate && !latestPurchaseByCustomer.has(rec.customerId)) {
-        latestPurchaseByCustomer.set(rec.customerId, { id: rec.id, date: rec.purchaseDate });
+        latestPurchaseByCustomer.set(rec.customerId, {
+          id: rec.id,
+          date: rec.purchaseDate,
+          createdAt: rec.createdAt,
+        });
       }
     }
   }
@@ -173,7 +182,9 @@ export async function syncReminderEligibility(
       const hasNewerPurchase =
         latestForCustomer &&
         latestForCustomer.id !== seq.purchaseRecordId &&
-        latestForCustomer.date > seqPurchaseDate;
+        (latestForCustomer.date > seqPurchaseDate ||
+          (latestForCustomer.date.getTime() === seqPurchaseDate.getTime() &&
+            latestForCustomer.createdAt > seq.purchaseRecord.createdAt));
 
       if (hasNewerPurchase) {
         await prisma.reminderSequence.update({
@@ -216,15 +227,23 @@ export async function syncReminderEligibility(
     },
   });
 
-  // Pre-fetch Step 1 template once outside the loop
-  const step1Template = await prisma.reminderTemplate.findUnique({
-    where: {
-      shopId_stepNumber: {
-        shopId,
-        stepNumber: 1,
+  // Pre-fetch Step 1 template, shop name, and short links once outside the loop
+  const [step1Template, shop, shortVars] = await Promise.all([
+    prisma.reminderTemplate.findUnique({
+      where: {
+        shopId_stepNumber: {
+          shopId,
+          stepNumber: 1,
+        },
       },
-    },
-  });
+    }),
+    prisma.shop.findUnique({
+      where: { id: shopId },
+      select: { name: true },
+    }),
+    getShopShortLinkVariables(shopId),
+  ]);
+  const shopName = shop?.name && !shop.name.includes("Demo") ? shop.name : "Harshu Chasma Ghar";
 
   for (const cust of customers) {
     // Skip if customer opted out
@@ -261,6 +280,19 @@ export async function syncReminderEligibility(
       },
     });
 
+    const renderedStep1Message = renderReminderTemplate(
+      step1Template?.bodyText || DEFAULT_REMINDER_TEMPLATES[0].bodyText,
+      {
+        customerName: cust.name,
+        purchaseDate: formatShopDate(latestPurchase.purchaseDate),
+        specsType: latestPurchase.specsType || undefined,
+        shopName,
+        reviewLink: shortVars.reviewLink,
+        instaLink: shortVars.instaLink,
+        stepNumber: 1,
+      },
+    );
+
     // Create initial Step 1 attempt
     await prisma.reminderAttempt.create({
       data: {
@@ -270,7 +302,7 @@ export async function syncReminderEligibility(
         status: "PENDING",
         scheduledFor: eligibilityDate,
         recipientPhone: cust.mobNumber || "",
-        messageContent: step1Template?.bodyText || DEFAULT_REMINDER_TEMPLATES[0].bodyText,
+        messageContent: renderedStep1Message,
       },
     });
 

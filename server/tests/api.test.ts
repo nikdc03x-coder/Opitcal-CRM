@@ -6,6 +6,7 @@ import type { AddressInfo } from "node:net";
 import { CatalogSelectionError } from "../src/services/catalogSelection";
 import { errorHandler } from "../src/middleware/errorHandler";
 import { Prisma } from "../src/generated/prisma/client";
+import { mockPrismaMethod } from "./testUtils";
 
 test("production API health, authentication, origin checks and error responses work without a database", async () => {
   process.env.NODE_ENV = "production";
@@ -21,6 +22,15 @@ test("production API health, authentication, origin checks and error responses w
     assert.equal((await fetch(`${base}/api/health`)).status, 200);
     assert.equal((await fetch(`${base}/api/health`)).headers.get("cache-control"), "no-store");
     assert.equal((await fetch(`${base}/api/health`)).headers.get("x-powered-by"), null);
+    assert.equal((await fetch(`${base}/api/health/db`)).status, 401);
+    assert.equal(
+      (
+        await fetch(`${base}/api/health/db`, {
+          headers: { Authorization: "Bearer wrong-secret-123456" },
+        })
+      ).status,
+      401,
+    );
     assert.equal((await fetch(`${base}/api/missing`)).status, 404);
     for (const path of [
       "/api/customers",
@@ -203,6 +213,52 @@ test("transaction failures return retryable errors without exposing account cred
     assert.equal(JSON.stringify(result).includes("private"), false);
     assert.equal(JSON.stringify(logged.mock.calls).includes("private"), false);
   } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test("authenticated /api/health/db probe validates job secret and returns DB connectivity status", async (t) => {
+  const prevSecret = process.env.REMINDER_JOB_SECRET;
+  process.env.REMINDER_JOB_SECRET = "super-secret-cron-token-123456";
+  process.env.DATABASE_URL =
+    "postgresql://test:test@ep-test-pooler.eu-central-1.aws.neon.tech/test?sslmode=verify-full";
+  const { prisma } = await import("../src/config/database");
+  const { default: healthRoutes } = await import("../src/routes/healthRoutes");
+  let failQuery = false;
+  mockPrismaMethod(t, prisma, "$queryRaw", async () => {
+    if (failQuery) throw new Error("Neon unreachable");
+    return [{ "?column?": 1 }];
+  });
+
+  const app = express();
+  app.use("/api/health", healthRoutes);
+  const server = app.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
+  try {
+    const unauth = await fetch(`${base}/api/health/db`);
+    assert.equal(unauth.status, 401);
+
+    const ok = await fetch(`${base}/api/health/db`, {
+      headers: { Authorization: `Bearer ${process.env.REMINDER_JOB_SECRET}` },
+    });
+    assert.equal(ok.status, 200);
+    assert.equal(ok.headers.get("cache-control"), "no-store");
+    const okJson = await ok.json();
+    assert.equal(okJson.status, "ok");
+    assert.equal(okJson.db, "connected");
+    assert.equal(typeof okJson.latencyMs, "number");
+
+    failQuery = true;
+    const down = await fetch(`${base}/api/health/db`, {
+      headers: { Authorization: `Bearer ${process.env.REMINDER_JOB_SECRET}` },
+    });
+    assert.equal(down.status, 503);
+    assert.deepEqual(await down.json(), { status: "error", db: "disconnected" });
+  } finally {
+    if (prevSecret === undefined) delete process.env.REMINDER_JOB_SECRET;
+    else process.env.REMINDER_JOB_SECRET = prevSecret;
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });

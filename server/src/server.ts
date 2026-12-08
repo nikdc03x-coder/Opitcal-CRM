@@ -5,6 +5,7 @@ import { prisma, warmUpDatabase } from "./config/database";
 import { sessionSecret } from "./config/authConfig";
 import { logError } from "./utils/logError";
 import { getShopId } from "./services/shopService";
+import { getPublicAppBaseUrl } from "./services/shortLinkService";
 
 // Prefer IPv4 DNS resolution on Windows/container hosts to prevent IPv6 ETIMEDOUT to NeonDB.
 dns.setDefaultResultOrder("ipv4first");
@@ -21,6 +22,14 @@ sessionSecret();
 const server = app.listen(PORT, HOST, () => {
   console.log(`Optical CRM API running on http://${HOST}:${PORT}`);
   console.log(`Health: http://localhost:${PORT}/api/health`);
+  if (process.env.NODE_ENV === "production") {
+    const publicApp = getPublicAppBaseUrl();
+    if (publicApp.isLocalhost) {
+      console.warn(
+        `[config:warn] PUBLIC_APP_URL is unset or points to localhost (${publicApp.baseUrl}). WhatsApp /r/review and /r/insta short links require your live HTTPS .ai.studio URL.`,
+      );
+    }
+  }
   // Warm NeonDB pool with SELECT 1 (retried) then cache the shop ID, without blocking health checks.
   void warmUpDatabase()
     .then(() => getShopId())

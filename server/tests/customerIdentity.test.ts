@@ -75,8 +75,7 @@ test("identity match distinguishes same-person vs different-first-name family me
 
   // Same person repeat visit
   assert.equal(
-    normalizePhone("7698382174") === existingPhone &&
-      normalizeFirstName("rahul") === existingFirst,
+    normalizePhone("7698382174") === existingPhone && normalizeFirstName("rahul") === existingFirst,
     true,
   );
 
