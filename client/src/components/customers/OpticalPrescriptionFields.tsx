@@ -170,14 +170,18 @@ export default function OpticalPrescriptionFields({
           sx={{ alignItems: "center", mb: 0.75, flexWrap: "wrap" }}
         >
           <VisibilityOutlined color="primary" />
-          <Typography variant="h6" sx={{ fontWeight: 700, fontSize: { xs: "1rem", sm: "1.15rem" } }}>
+          <Typography
+            variant="h6"
+            sx={{ fontWeight: 700, fontSize: { xs: "1rem", sm: "1.15rem" } }}
+          >
             Optical Prescription (Rx)
           </Typography>
           <Chip label="Smart Combobox" size="small" color="primary" variant="outlined" />
         </Stack>
 
         <Typography variant="caption" color="text.secondary" sx={{ display: "block", mb: 1.5 }}>
-          Type any number (e.g. 1.25 or -1) for instant ± auto-suggest. AXIS auto-skips when CYL is empty.
+          Type any number (e.g. 1.25 or -1) for instant ± auto-suggest. AXIS auto-skips when CYL is
+          empty.
         </Typography>
 
         {isMobile ? (
@@ -244,10 +248,20 @@ export default function OpticalPrescriptionFields({
 
                   <Grid container spacing={0.75}>
                     <Grid size={{ xs: 4 }}>
-                      {renderField(`${eye.prefix}_sph`, "sph", sphOptions, `${eye.description} SPH`)}
+                      {renderField(
+                        `${eye.prefix}_sph`,
+                        "sph",
+                        sphOptions,
+                        `${eye.description} SPH`,
+                      )}
                     </Grid>
                     <Grid size={{ xs: 4 }}>
-                      {renderField(`${eye.prefix}_cyl`, "cyl", cylOptions, `${eye.description} CYL`)}
+                      {renderField(
+                        `${eye.prefix}_cyl`,
+                        "cyl",
+                        cylOptions,
+                        `${eye.description} CYL`,
+                      )}
                     </Grid>
                     <Grid size={{ xs: 4 }}>
                       {renderField(

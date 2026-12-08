@@ -29,6 +29,7 @@ import {
   Divider,
   LinearProgress,
   TablePagination,
+  Snackbar,
 } from "@mui/material";
 import RefreshOutlined from "@mui/icons-material/RefreshOutlined";
 import WhatsAppIcon from "@mui/icons-material/WhatsApp";
@@ -39,7 +40,6 @@ import CheckCircleOutlined from "@mui/icons-material/CheckCircleOutlined";
 import SendOutlined from "@mui/icons-material/SendOutlined";
 import VisibilityOutlined from "@mui/icons-material/VisibilityOutlined";
 import SettingsOutlined from "@mui/icons-material/SettingsOutlined";
-import InfoOutlined from "@mui/icons-material/InfoOutlined";
 import PersonSearchOutlined from "@mui/icons-material/PersonSearchOutlined";
 import DeleteOutlined from "@mui/icons-material/DeleteOutlined";
 import CalendarTodayOutlined from "@mui/icons-material/CalendarTodayOutlined";
@@ -53,7 +53,11 @@ import AccessTimeOutlined from "@mui/icons-material/AccessTimeOutlined";
 import DoneAllOutlined from "@mui/icons-material/DoneAllOutlined";
 import ErrorOutlineOutlined from "@mui/icons-material/ErrorOutlineOutlined";
 import MessageOutlined from "@mui/icons-material/MessageOutlined";
+import ContentCopyOutlined from "@mui/icons-material/ContentCopyOutlined";
 import DashboardOutlined from "@mui/icons-material/DashboardOutlined";
+import TaskAltOutlined from "@mui/icons-material/TaskAltOutlined";
+import WhatsAppFormattedText from "../components/reminders/WhatsAppFormattedText";
+import ShortLinksSettingsCard from "../components/reminders/ShortLinksSettingsCard";
 import { theme as lightTheme } from "../theme/theme";
 
 import {
@@ -65,9 +69,11 @@ import {
   syncReminders,
   confirmManualSend,
   sendMetaTestApi,
+  sendDirectMetaTestApi,
   pauseReminderSequence,
   resumeReminderSequence,
   cancelReminderSequence,
+  completeReminderSequence,
   bulkCancelReminderSequences,
   rescheduleReminderAttempt,
   updateReminderSettings,
@@ -76,10 +82,12 @@ import {
   updateCustomerConsent,
   searchCustomersForReminder,
   sendEarlyReminder,
+  fetchShortLinks,
   type DueReminderItem,
   type ReminderHistoryItem,
   type ReminderSequenceItem,
   type ReminderDashboardData,
+  type ShortLinkItem,
 } from "../services/reminderApi";
 
 export default function EyeCheckupRemindersPage() {
@@ -102,6 +110,7 @@ export default function EyeCheckupRemindersPage() {
   const [syncing, setSyncing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
+  const [lastUpdatedAt, setLastUpdatedAt] = useState<string | null>(null);
 
   // Dashboard Data
   const [dashboard, setDashboard] = useState<ReminderDashboardData | null>(null);
@@ -118,6 +127,42 @@ export default function EyeCheckupRemindersPage() {
   const [sequenceStatusFilter, setSequenceStatusFilter] = useState("PAUSED");
   const [sequenceSearchQuery, setSequenceSearchQuery] = useState("");
 
+  // Debounced search terms to avoid firing 6 API calls per keystroke
+  const [debouncedSearch, setDebouncedSearch] = useState({
+    due: urlSearchParam,
+    upcoming: "",
+    history: "",
+    sequence: "",
+  });
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setDebouncedSearch({
+        due: dueSearchQuery,
+        upcoming: upcomingSearchQuery,
+        history: historySearchQuery,
+        sequence: sequenceSearchQuery,
+      });
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, [dueSearchQuery, upcomingSearchQuery, historySearchQuery, sequenceSearchQuery]);
+
+  // Queue Bucket & Step Filters
+  const [dueBucketFilter, setDueBucketFilter] = useState<"ALL" | "OVERDUE" | "DUE_TODAY">("ALL");
+  const [dueStepFilter, setDueStepFilter] = useState<"ALL" | 1 | 2 | 3>("ALL");
+  const [upcomingWindowFilter, setUpcomingWindowFilter] = useState<"ALL" | "7D" | "30D">("ALL");
+
+  // Short Links State
+  const [shortLinks, setShortLinks] = useState<ShortLinkItem[]>([]);
+  const [shortLinksLocalhost, setShortLinksLocalhost] = useState<boolean>(true);
+
+  // Toast Notification State
+  const [toast, setToast] = useState<{
+    open: boolean;
+    message: string;
+    severity: "success" | "info" | "warning" | "error";
+  }>({ open: false, message: "", severity: "success" });
+
   // Pagination
   const [duePage, setDuePage] = useState(0);
   const [dueRowsPerPage, setDueRowsPerPage] = useState(10);
@@ -128,11 +173,31 @@ export default function EyeCheckupRemindersPage() {
   const [selectedDueIds, setSelectedDueIds] = useState<string[]>([]);
   const [bulkQueue, setBulkQueue] = useState<DueReminderItem[]>([]);
   const [bulkQueueIndex, setBulkQueueIndex] = useState<number | null>(null);
-  const [bulkStats, setBulkStats] = useState<{ confirmed: number; skipped: number } | null>(null);
+  const bulkStatsRef = useRef<{ confirmed: number; skipped: number }>({ confirmed: 0, skipped: 0 });
+  const [bulkActionBusy, setBulkActionBusy] = useState(false);
+  const bulkActionBusyRef = useRef(false);
 
   // Preview & Custom Edit Dialog
   const [previewItem, setPreviewItem] = useState<DueReminderItem | null>(null);
   const [customMessageOverride, setCustomMessageOverride] = useState<string | null>(null);
+  const [nextCheckupInput, setNextCheckupInput] = useState<string>("");
+  const [copiedMsg, setCopiedMsg] = useState(false);
+  const [metaSendError, setMetaSendError] = useState<string | null>(null);
+  const [metaSending, setMetaSending] = useState(false);
+  const [previewViewMode, setPreviewViewMode] = useState<"preview" | "edit">("preview");
+  const awaitingWhatsAppReturnRef = useRef(false);
+  const [highlightConfirmBtn, setHighlightConfirmBtn] = useState(false);
+  const confirmSentBtnRef = useRef<HTMLButtonElement>(null);
+
+  // Live Mode Confirmation & Direct Test State
+  const [liveConfirmTarget, setLiveConfirmTarget] = useState<{
+    source: "switcher" | "settings";
+  } | null>(null);
+  const [directTestResult, setDirectTestResult] = useState<{
+    success: boolean;
+    message: string;
+  } | null>(null);
+  const [directTesting, setDirectTesting] = useState(false);
 
   // Reschedule Dialog
   const [rescheduleTarget, setRescheduleTarget] = useState<{
@@ -164,7 +229,7 @@ export default function EyeCheckupRemindersPage() {
   const [earlySearching, setEarlySearching] = useState(false);
 
   // Settings State
-  const [selectedMode, setSelectedMode] = useState<string>("DISABLED");
+  const [selectedMode, setSelectedMode] = useState<string>("MANUAL_FREE");
   const [optOutKeywords, setOptOutKeywords] = useState<string>("STOP,UNSUBSCRIBE,CANCEL");
 
   // Template Editing State
@@ -174,6 +239,44 @@ export default function EyeCheckupRemindersPage() {
     title: string;
     bodyText: string;
   } | null>(null);
+  const templateBodyInputRef = useRef<HTMLTextAreaElement>(null);
+
+  const renderSampleTemplatePreview = (bodyText: string) =>
+    bodyText
+      .replace(/\{\{\s*customerName\s*\}\}/g, "Ramesh Kumar")
+      .replace(/\{\{\s*purchaseDate\s*\}\}/g, "2026-04-15")
+      .replace(/\{\{\s*specsType\s*\}\}/g, "Progressive Eyeglasses")
+      .replace(/\{\{\s*shopName\s*\}\}/g, "Harshu Chasma Ghar")
+      .replace(
+        /\{\{\s*reviewLink\s*\}\}/g,
+        dashboard?.shortLinksConfig?.reviewLink || "http://localhost:5000/r/review",
+      )
+      .replace(
+        /\{\{\s*instaLink\s*\}\}/g,
+        dashboard?.shortLinksConfig?.instaLink || "http://localhost:5000/r/insta",
+      );
+
+  const insertIntoEditingTemplate = (snippet: string, wrapPair?: [string, string]) => {
+    if (!editingTemplate) return;
+    const el = templateBodyInputRef.current;
+    const text = editingTemplate.bodyText;
+    if (!el) {
+      const next = wrapPair ? `${text}${wrapPair[0]}text${wrapPair[1]}` : `${text}${snippet}`;
+      setEditingTemplate({ ...editingTemplate, bodyText: next });
+      return;
+    }
+    const start = el.selectionStart ?? text.length;
+    const end = el.selectionEnd ?? text.length;
+    const selected = text.slice(start, end);
+    const inserted = wrapPair ? `${wrapPair[0]}${selected || "text"}${wrapPair[1]}` : snippet;
+    const nextText = text.slice(0, start) + inserted + text.slice(end);
+    setEditingTemplate({ ...editingTemplate, bodyText: nextText });
+    requestAnimationFrame(() => {
+      el.focus();
+      const cursor = start + inserted.length;
+      el.setSelectionRange(cursor, cursor);
+    });
+  };
 
   // Consent Management Dialog
   const [consentDialog, setConsentDialog] = useState<{
@@ -185,39 +288,114 @@ export default function EyeCheckupRemindersPage() {
     "OPTED_IN" | "OPTED_OUT" | "UNSPECIFIED"
   >("UNSPECIFIED");
 
-  // Fetch all dashboard & tab data
+  // Fetch all dashboard & tab data resiliently (partial failures never blank out other sections)
   const loadAll = useCallback(async () => {
     try {
       setLoading(true);
       setError(null);
-      const [dashData, dueData, upcomingData, histData, seqData] = await Promise.all([
+      const results = await Promise.allSettled([
         fetchReminderDashboard(),
-        fetchDueReminders(dueSearchQuery),
-        fetchUpcomingReminders(upcomingSearchQuery),
-        fetchReminderHistory(historySearchQuery, historyStatusFilter),
-        fetchReminderSequences(sequenceStatusFilter, sequenceSearchQuery),
+        fetchDueReminders(debouncedSearch.due),
+        fetchUpcomingReminders(debouncedSearch.upcoming),
+        fetchReminderHistory(debouncedSearch.history, historyStatusFilter),
+        fetchReminderSequences(sequenceStatusFilter, debouncedSearch.sequence),
+        fetchShortLinks(),
       ]);
 
-      setDashboard(dashData);
-      setDueList(dueData);
-      setUpcomingList(upcomingData);
-      setHistoryList(histData);
-      setSequences(seqData);
+      const failures: string[] = [];
 
-      setSelectedMode(dashData.mode);
-      setOptOutKeywords(dashData.optOutKeywords);
+      if (results[0].status === "fulfilled") {
+        const dashData = results[0].value;
+        setDashboard(dashData);
+        setSelectedMode(dashData.mode);
+        setOptOutKeywords(dashData.optOutKeywords);
+      } else {
+        failures.push(
+          results[0].reason instanceof Error ? results[0].reason.message : "Dashboard stats",
+        );
+      }
+
+      if (results[1].status === "fulfilled") {
+        setDueList(results[1].value);
+      } else {
+        failures.push(
+          results[1].reason instanceof Error ? results[1].reason.message : "Due reminders",
+        );
+      }
+
+      if (results[2].status === "fulfilled") {
+        setUpcomingList(results[2].value);
+      } else {
+        failures.push(
+          results[2].reason instanceof Error ? results[2].reason.message : "Upcoming reminders",
+        );
+      }
+
+      if (results[3].status === "fulfilled") {
+        setHistoryList(results[3].value);
+      } else {
+        failures.push(
+          results[3].reason instanceof Error ? results[3].reason.message : "Reminder history",
+        );
+      }
+
+      if (results[4].status === "fulfilled") {
+        setSequences(results[4].value);
+      } else {
+        failures.push(
+          results[4].reason instanceof Error ? results[4].reason.message : "Sequences",
+        );
+      }
+
+      if (results[5].status === "fulfilled") {
+        setShortLinks(results[5].value.links);
+        setShortLinksLocalhost(results[5].value.isLocalhost);
+      }
+
+      if (failures.length < results.length) {
+        setLastUpdatedAt(new Date().toISOString());
+      }
+
+      if (failures.length > 0) {
+        setError(
+          failures.length === 1
+            ? `Failed to refresh section: ${failures[0]}`
+            : `Some reminder sections could not load (${failures.length}). ${failures[0]}`,
+        );
+      }
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : "Failed to load reminder dashboard data");
     } finally {
       setLoading(false);
     }
   }, [
-    dueSearchQuery,
-    upcomingSearchQuery,
-    historySearchQuery,
+    debouncedSearch.due,
+    debouncedSearch.upcoming,
+    debouncedSearch.history,
     historyStatusFilter,
     sequenceStatusFilter,
-    sequenceSearchQuery,
+    debouncedSearch.sequence,
+  ]);
+
+  // Lightweight refresh after queue mutations (skips static short-links & unchanged upcoming list).
+  const refreshQueues = useCallback(async () => {
+    const results = await Promise.allSettled([
+      fetchReminderDashboard(),
+      fetchDueReminders(debouncedSearch.due),
+      fetchReminderHistory(debouncedSearch.history, historyStatusFilter),
+      fetchReminderSequences(sequenceStatusFilter, debouncedSearch.sequence),
+    ]);
+    if (results[0].status === "fulfilled") setDashboard(results[0].value);
+    if (results[1].status === "fulfilled") setDueList(results[1].value);
+    if (results[2].status === "fulfilled") setHistoryList(results[2].value);
+    if (results[3].status === "fulfilled") setSequences(results[3].value);
+    setLastUpdatedAt(new Date().toISOString());
+  }, [
+    debouncedSearch.due,
+    debouncedSearch.history,
+    historyStatusFilter,
+    sequenceStatusFilter,
+    debouncedSearch.sequence,
   ]);
 
   useEffect(() => {
@@ -239,14 +417,55 @@ export default function EyeCheckupRemindersPage() {
     return `https://wa.me/${phone}?text=${encoded}`;
   }, [previewItem, activeMessage]);
 
+  const showToast = useCallback(
+    (message: string, severity: "success" | "info" | "warning" | "error" = "success") => {
+      setToast({ open: true, message, severity });
+    },
+    [],
+  );
+
+  const getStepBadgeLabel = (stepNumber: number) => {
+    if (stepNumber === 1) return "1st Reminder · Hinglish";
+    if (stepNumber === 2) return "2nd Follow-up · Hindi";
+    return "3rd Final Follow-up";
+  };
+
   const openPreview = (item: DueReminderItem) => {
     setCustomMessageOverride(null);
+    setNextCheckupInput("");
+    setCopiedMsg(false);
+    setMetaSendError(null);
+    setPreviewViewMode("preview");
+    awaitingWhatsAppReturnRef.current = false;
+    setHighlightConfirmBtn(false);
     setPreviewItem(item);
   };
 
   const closePreview = () => {
     setPreviewItem(null);
     setCustomMessageOverride(null);
+    setNextCheckupInput("");
+    setCopiedMsg(false);
+    setMetaSendError(null);
+    awaitingWhatsAppReturnRef.current = false;
+    setHighlightConfirmBtn(false);
+  };
+
+  const handleOpenWhatsAppLink = () => {
+    if (!dynamicClickToChatUrl) return;
+    awaitingWhatsAppReturnRef.current = true;
+    setHighlightConfirmBtn(false);
+    window.open(dynamicClickToChatUrl, "_blank", "noopener,noreferrer");
+  };
+
+  const handleCopyMessage = async () => {
+    try {
+      await navigator.clipboard.writeText(activeMessage);
+      setCopiedMsg(true);
+      setTimeout(() => setCopiedMsg(false), 2000);
+    } catch {
+      setError("Failed to copy message to clipboard");
+    }
   };
 
   // Sync Reminders Handler
@@ -267,32 +486,142 @@ export default function EyeCheckupRemindersPage() {
   };
 
   // Manual Click-To-Chat Confirm
-  const handleConfirmSent = async (attemptId: string, customMessage?: string) => {
+  const handleConfirmSent = async (
+    attemptId: string,
+    customMessage?: string,
+    nextCheckupDate?: string,
+  ) => {
+    if (bulkActionBusyRef.current) return;
     try {
-      await confirmManualSend(attemptId, customMessage);
-      setSuccessMsg("Confirmed reminder sent! Next step scheduled 3 days later.");
+      bulkActionBusyRef.current = true;
+      setBulkActionBusy(true);
+      const res = await confirmManualSend(attemptId, customMessage, nextCheckupDate || undefined);
+      const nextStep = res.data?.nextStep;
+      const nextDate = res.data?.nextScheduledFor
+        ? new Date(res.data.nextScheduledFor).toLocaleDateString("en-GB")
+        : null;
+      const msg = nextCheckupDate
+        ? `Marked as sent — Next checkup scheduled for ${new Date(nextCheckupDate).toLocaleDateString("en-GB")}`
+        : nextStep && nextDate
+          ? `Sent to ${previewItem?.customerName || "customer"}! Next follow-up: Step ${nextStep} on ${nextDate}`
+          : `Sent to ${previewItem?.customerName || "customer"}! Sequence completed.`;
+      setSuccessMsg(msg);
+      showToast(msg, "success");
+      setDueList((prev) => prev.filter((item) => item.attemptId !== attemptId));
       closePreview();
-      await loadAll();
+      void refreshQueues();
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : "Failed to confirm manual send");
+    } finally {
+      bulkActionBusyRef.current = false;
+      setBulkActionBusy(false);
     }
   };
 
-  // Meta Test API Send
+  const handleCompleteVisited = async (seqId: string, customerName?: string) => {
+    try {
+      await completeReminderSequence(seqId);
+      const msg = customerName
+        ? `Marked ${customerName} as Visited — follow-up sequence completed.`
+        : "Customer marked as Visited — sequence completed.";
+      setSuccessMsg(msg);
+      showToast(msg, "success");
+      setDueList((prev) => prev.filter((item) => item.sequenceId !== seqId));
+      void refreshQueues();
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "Failed to complete sequence");
+    }
+  };
+
+  // Meta Cloud API Send (Test or Live)
   const handleSendMetaTest = async (attemptId: string, customMessage?: string) => {
     try {
+      setMetaSending(true);
+      setMetaSendError(null);
       const res = await sendMetaTestApi(attemptId, customMessage);
       if (res.success) {
         setSuccessMsg(
-          `Meta Cloud API test message delivered successfully to ${res.data?.recipientPhone}! Next step scheduled 3 days later.`,
+          `Meta Cloud API message accepted for ${res.data?.recipientPhone} (ID: ${res.data?.messageId || "queued"})!`,
         );
+        closePreview();
+        await loadAll();
       } else {
-        setError(`Meta Cloud API test failed: ${res.data?.error || "Unknown error"}`);
+        const errText = res.data?.error || "Unknown Meta API error";
+        setMetaSendError(errText);
+        setError(`Meta Cloud API failed: ${errText}`);
+        await loadAll();
       }
-      closePreview();
+    } catch (err: unknown) {
+      const errText = err instanceof Error ? err.message : "Meta API call failed";
+      setMetaSendError(errText);
+      setError(errText);
+    } finally {
+      setMetaSending(false);
+    }
+  };
+
+  const handleFallbackToManual = async () => {
+    try {
+      await updateReminderSettings("MANUAL_FREE", optOutKeywords);
+      setSelectedMode("MANUAL_FREE");
+      setMetaSendError(null);
+      setSuccessMsg("Switched to Manual Mode (₹0). You can now open WhatsApp and mark as sent.");
       await loadAll();
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : "Meta API test call failed");
+      setError(err instanceof Error ? err.message : "Failed to switch to Manual Mode");
+    }
+  };
+
+  const handleModeSwitch = async (newMode: string, fromSettings = false) => {
+    if (newMode === "META_LIVE") {
+      setLiveConfirmTarget({ source: fromSettings ? "settings" : "switcher" });
+      return;
+    }
+    try {
+      await updateReminderSettings(newMode, optOutKeywords);
+      setSelectedMode(newMode);
+      setSuccessMsg(`Active WhatsApp mode switched to ${newMode}`);
+      await loadAll();
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "Failed to update mode");
+    }
+  };
+
+  const handleConfirmLiveMode = async () => {
+    try {
+      await updateReminderSettings("META_LIVE", optOutKeywords);
+      setSelectedMode("META_LIVE");
+      setLiveConfirmTarget(null);
+      setSuccessMsg("META_LIVE mode enabled. Messages will be sent via Meta Cloud API.");
+      await loadAll();
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "Failed to enable META_LIVE mode");
+    }
+  };
+
+  const handleDirectMetaTest = async () => {
+    try {
+      setDirectTesting(true);
+      setDirectTestResult(null);
+      const res = await sendDirectMetaTestApi();
+      if (res.success) {
+        setDirectTestResult({
+          success: true,
+          message: `Test delivered to +${res.data?.recipientPhone} using template "${res.data?.templateUsed}" (wamid: ${res.data?.messageId || "ok"})`,
+        });
+      } else {
+        setDirectTestResult({
+          success: false,
+          message: `Failed (${res.data?.errorCode ?? "ERR"}): ${res.data?.error || "Unknown error"}`,
+        });
+      }
+    } catch (err: unknown) {
+      setDirectTestResult({
+        success: false,
+        message: err instanceof Error ? err.message : "Direct test request failed",
+      });
+    } finally {
+      setDirectTesting(false);
     }
   };
 
@@ -301,7 +630,8 @@ export default function EyeCheckupRemindersPage() {
     try {
       await pauseReminderSequence(seqId);
       setSuccessMsg("Reminder sequence paused. No further steps will be scheduled while paused.");
-      await loadAll();
+      setDueList((prev) => prev.filter((item) => item.sequenceId !== seqId));
+      void refreshQueues();
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : "Failed to pause sequence");
     }
@@ -311,7 +641,7 @@ export default function EyeCheckupRemindersPage() {
     try {
       await resumeReminderSequence(seqId);
       setSuccessMsg("Reminder sequence resumed successfully.");
-      await loadAll();
+      void refreshQueues();
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : "Failed to resume sequence");
     }
@@ -325,7 +655,8 @@ export default function EyeCheckupRemindersPage() {
           ? `Cancelled sequence for ${customerName}.`
           : "Reminder sequence cancelled successfully.",
       );
-      await loadAll();
+      setDueList((prev) => prev.filter((item) => item.sequenceId !== seqId));
+      void refreshQueues();
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : "Failed to cancel sequence");
     }
@@ -339,8 +670,9 @@ export default function EyeCheckupRemindersPage() {
       const sequenceIds = Array.from(new Set(itemsToCancel.map((item) => item.sequenceId)));
       await bulkCancelReminderSequences(sequenceIds, "MANUALLY_CANCELLED");
       setSelectedDueIds([]);
+      setDueList((prev) => prev.filter((item) => !sequenceIds.includes(item.sequenceId)));
       setSuccessMsg(`Cancelled reminders for ${itemsToCancel.length} selected customer(s).`);
-      await loadAll();
+      void refreshQueues();
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : "Failed to remove selected reminders");
     } finally {
@@ -353,9 +685,9 @@ export default function EyeCheckupRemindersPage() {
     if (!rescheduleTarget) return;
     try {
       await rescheduleReminderAttempt(rescheduleTarget.attemptId, rescheduleTarget.newDate);
-      setSuccessMsg(
-        `Rescheduled reminder for ${rescheduleTarget.customerName} to ${new Date(rescheduleTarget.newDate).toLocaleDateString("en-GB")}.`,
-      );
+      const msg = `Rescheduled reminder for ${rescheduleTarget.customerName} to ${new Date(rescheduleTarget.newDate).toLocaleDateString("en-GB")}.`;
+      setSuccessMsg(msg);
+      showToast(msg, "info");
       setRescheduleTarget(null);
       await loadAll();
     } catch (err: unknown) {
@@ -365,35 +697,74 @@ export default function EyeCheckupRemindersPage() {
 
   // Bulk Sequential Workflow
   const handleStartBulkSequential = () => {
-    const selectedItems = dueList.filter((item) => selectedDueIds.includes(item.attemptId));
+    const selectedItems = filteredDueList.filter((item) => selectedDueIds.includes(item.attemptId));
     if (selectedItems.length === 0) return;
     setBulkQueue(selectedItems);
     setBulkQueueIndex(0);
-    setBulkStats({ confirmed: 0, skipped: 0 });
+    bulkStatsRef.current = { confirmed: 0, skipped: 0 };
     openPreview(selectedItems[0]);
   };
 
   const handleBulkConfirmSentCurrent = async () => {
+    if (bulkActionBusyRef.current) return;
     if (bulkQueueIndex === null || !bulkQueue[bulkQueueIndex]) return;
     const currentItem = bulkQueue[bulkQueueIndex];
+    const currentPos = bulkQueueIndex + 1;
+    const totalCount = bulkQueue.length;
     try {
-      await confirmManualSend(currentItem.attemptId, activeMessage);
-      setBulkStats((prev) => ({
-        confirmed: (prev?.confirmed || 0) + 1,
-        skipped: prev?.skipped || 0,
-      }));
+      bulkActionBusyRef.current = true;
+      setBulkActionBusy(true);
+      const res = await confirmManualSend(
+        currentItem.attemptId,
+        activeMessage,
+        nextCheckupInput || undefined,
+      );
+      bulkStatsRef.current = {
+        confirmed: bulkStatsRef.current.confirmed + 1,
+        skipped: bulkStatsRef.current.skipped,
+      };
+      const nextDate = res.data?.nextScheduledFor
+        ? new Date(res.data.nextScheduledFor).toLocaleDateString("en-GB")
+        : null;
+      const nextStepNote =
+        res.data?.nextStep && nextDate ? ` (Next: Step ${res.data.nextStep} on ${nextDate})` : "";
+      const hasMore = currentPos < totalCount;
+      showToast(
+        `Sent to ${currentItem.customerName} (${currentPos} of ${totalCount})${nextStepNote}${hasMore ? " — Loading next customer..." : ""}`,
+        "success",
+      );
       advanceBulkQueue();
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : "Failed to confirm send in sequential mode");
+    } finally {
+      setTimeout(() => {
+        bulkActionBusyRef.current = false;
+        setBulkActionBusy(false);
+      }, 220);
     }
   };
 
   const handleBulkSkipCurrent = () => {
-    setBulkStats((prev) => ({
-      confirmed: prev?.confirmed || 0,
-      skipped: (prev?.skipped || 0) + 1,
-    }));
+    if (bulkActionBusyRef.current) return;
+    if (bulkQueueIndex === null || !bulkQueue[bulkQueueIndex]) return;
+    bulkActionBusyRef.current = true;
+    setBulkActionBusy(true);
+    const currentItem = bulkQueue[bulkQueueIndex];
+    const currentPos = bulkQueueIndex + 1;
+    const totalCount = bulkQueue.length;
+    bulkStatsRef.current = {
+      confirmed: bulkStatsRef.current.confirmed,
+      skipped: bulkStatsRef.current.skipped + 1,
+    };
+    showToast(
+      `Skipped ${currentItem.customerName} (${currentPos} of ${totalCount})${currentPos < totalCount ? " — Loading next customer..." : ""}`,
+      "info",
+    );
     advanceBulkQueue();
+    setTimeout(() => {
+      bulkActionBusyRef.current = false;
+      setBulkActionBusy(false);
+    }, 220);
   };
 
   const advanceBulkQueue = () => {
@@ -403,16 +774,14 @@ export default function EyeCheckupRemindersPage() {
       setBulkQueueIndex(nextIndex);
       openPreview(bulkQueue[nextIndex]);
     } else {
-      // Completed queue
-      const finalConfirmed = (bulkStats?.confirmed || 0) + (bulkStats ? 1 : 0);
-      const finalSkipped = bulkStats?.skipped || 0;
+      const { confirmed, skipped } = bulkStatsRef.current;
       setBulkQueueIndex(null);
       setBulkQueue([]);
       closePreview();
       setSelectedDueIds([]);
-      setSuccessMsg(
-        `Sequential Sending Completed: ${finalConfirmed} confirmed sent, ${finalSkipped} skipped.`,
-      );
+      const summary = `Bulk Queue Completed: ${confirmed} sent, ${skipped} skipped.`;
+      setSuccessMsg(summary);
+      showToast(summary, "success");
       void loadAll();
     }
   };
@@ -421,7 +790,61 @@ export default function EyeCheckupRemindersPage() {
     setBulkQueueIndex(null);
     setBulkQueue([]);
     closePreview();
+    showToast("Bulk queue paused. Remaining customers stay in your Due list.", "info");
+    void loadAll();
   };
+
+  // Smart tab-return highlight (visibilitychange) + keyboard shortcuts in Preview Dialog
+  useEffect(() => {
+    if (!previewItem) return;
+
+    const handleVisibility = () => {
+      if (document.visibilityState === "visible" && awaitingWhatsAppReturnRef.current) {
+        awaitingWhatsAppReturnRef.current = false;
+        setHighlightConfirmBtn(true);
+        confirmSentBtnRef.current?.focus();
+        setTimeout(() => setHighlightConfirmBtn(false), 4000);
+      }
+    };
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && bulkQueueIndex !== null) {
+        e.preventDefault();
+        handleCancelBulkWorkflow();
+        return;
+      }
+      if (dashboard?.mode !== "MANUAL_FREE") return;
+
+      if (e.key === "Enter" && e.shiftKey) {
+        e.preventDefault();
+        if (bulkActionBusyRef.current) return;
+        if (bulkQueueIndex !== null) {
+          void handleBulkConfirmSentCurrent();
+        } else {
+          void handleConfirmSent(
+            previewItem.attemptId,
+            activeMessage,
+            nextCheckupInput || undefined,
+          );
+        }
+        return;
+      }
+
+      if (e.key === "Enter" && !e.shiftKey) {
+        const tag = (document.activeElement?.tagName || "").toUpperCase();
+        if (tag === "TEXTAREA" || tag === "INPUT" || tag === "BUTTON") return;
+        e.preventDefault();
+        handleOpenWhatsAppLink();
+      }
+    };
+
+    document.addEventListener("visibilitychange", handleVisibility);
+    window.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("visibilitychange", handleVisibility);
+      window.removeEventListener("keydown", handleKeyDown);
+    };
+  });
 
   // Template Management
   const handleSaveTemplate = async () => {
@@ -452,6 +875,10 @@ export default function EyeCheckupRemindersPage() {
   // Settings Management
   const handleSaveSettings = async () => {
     setError(null);
+    if (selectedMode === "META_LIVE" && dashboard?.mode !== "META_LIVE") {
+      setLiveConfirmTarget({ source: "settings" });
+      return;
+    }
     try {
       await updateReminderSettings(selectedMode, optOutKeywords);
       setSuccessMsg(`Settings saved successfully! Active WhatsApp mode: ${selectedMode}`);
@@ -514,7 +941,7 @@ export default function EyeCheckupRemindersPage() {
 
   const handleSelectAllDue = (e: React.ChangeEvent<HTMLInputElement>) => {
     if (e.target.checked) {
-      setSelectedDueIds(dueList.map((item) => item.attemptId));
+      setSelectedDueIds(filteredDueList.map((item) => item.attemptId));
     } else {
       setSelectedDueIds([]);
     }
@@ -533,14 +960,21 @@ export default function EyeCheckupRemindersPage() {
     if (mode === "MANUAL_FREE") {
       return (
         <Tooltip title="Guaranteed ₹0 WhatsApp click-to-chat links. Zero API or message fees.">
-          <Chip label="MANUAL FREE (₹0 Click-to-Chat)" color="success" size="small" />
+          <Chip label="MANUAL MODE (₹0 Click-to-Chat)" color="success" size="small" />
         </Tooltip>
       );
     }
     if (mode === "META_TEST") {
       return (
         <Tooltip title="Meta Cloud API developer test allowlist recipients only.">
-          <Chip label="META CLOUD API (Sandbox Test Only)" color="warning" size="small" />
+          <Chip label="META TEST (Sandbox)" color="warning" size="small" />
+        </Tooltip>
+      );
+    }
+    if (mode === "META_LIVE") {
+      return (
+        <Tooltip title="Meta Cloud API Live Production Mode.">
+          <Chip label="META LIVE (Cloud API)" color="error" size="small" />
         </Tooltip>
       );
     }
@@ -551,10 +985,55 @@ export default function EyeCheckupRemindersPage() {
     );
   };
 
-  const paginatedDueList = useMemo(() => {
-    const start = duePage * dueRowsPerPage;
-    return dueList.slice(start, start + dueRowsPerPage);
-  }, [dueList, duePage, dueRowsPerPage]);
+  const hasDueSearch = Boolean(debouncedSearch.due.trim());
+  const hasUpcomingSearch = Boolean(debouncedSearch.upcoming.trim());
+
+  const overdueCount =
+    !hasDueSearch && dashboard?.stats.overdue !== undefined
+      ? dashboard.stats.overdue
+      : dueList.filter((d) => d.bucket === "OVERDUE").length;
+  const dueTodayCount =
+    !hasDueSearch && dashboard?.stats.dueToday !== undefined
+      ? dashboard.stats.dueToday
+      : dueList.filter((d) => d.bucket === "DUE_TODAY" || !d.bucket).length;
+  const step1Count =
+    !hasDueSearch && dashboard?.stats.stepCounts !== undefined
+      ? dashboard.stats.stepCounts.step1
+      : dueList.filter((d) => d.stepNumber === 1).length;
+  const step2Count =
+    !hasDueSearch && dashboard?.stats.stepCounts !== undefined
+      ? dashboard.stats.stepCounts.step2
+      : dueList.filter((d) => d.stepNumber === 2).length;
+  const step3Count =
+    !hasDueSearch && dashboard?.stats.stepCounts !== undefined
+      ? dashboard.stats.stepCounts.step3
+      : dueList.filter((d) => d.stepNumber === 3).length;
+
+  const filteredDueList = dueList.filter((d) => {
+    if (dueBucketFilter === "OVERDUE" && d.bucket !== "OVERDUE") return false;
+    if (dueBucketFilter === "DUE_TODAY" && d.bucket && d.bucket !== "DUE_TODAY") return false;
+    if (dueStepFilter !== "ALL" && d.stepNumber !== dueStepFilter) return false;
+    return true;
+  });
+
+  const upcoming7Count =
+    !hasUpcomingSearch && dashboard?.stats.upcoming7d !== undefined
+      ? dashboard.stats.upcoming7d
+      : upcomingList.filter((u) => u.bucket === "UPCOMING_7D").length;
+  const upcoming30Count =
+    !hasUpcomingSearch && dashboard?.stats.upcoming30d !== undefined
+      ? dashboard.stats.upcoming30d
+      : upcomingList.filter((u) => u.bucket === "UPCOMING_7D" || u.bucket === "UPCOMING_30D")
+          .length;
+  const filteredUpcomingList =
+    upcomingWindowFilter === "7D"
+      ? upcomingList.filter((u) => u.bucket === "UPCOMING_7D")
+      : upcomingWindowFilter === "30D"
+        ? upcomingList.filter((u) => u.bucket === "UPCOMING_7D" || u.bucket === "UPCOMING_30D")
+        : upcomingList;
+
+  const dueStart = duePage * dueRowsPerPage;
+  const paginatedDueList = filteredDueList.slice(dueStart, dueStart + dueRowsPerPage);
 
   const paginatedHistoryList = useMemo(() => {
     const start = historyPage * historyRowsPerPage;
@@ -603,8 +1082,67 @@ export default function EyeCheckupRemindersPage() {
               </Stack>
               <Typography variant="body2" color="text.secondary" sx={{ mt: 0.75 }}>
                 6-Month Post-Purchase Vision Checkup Detection & 3-Step WhatsApp Care Reminders
-                (Zero Messaging Costs Policy)
               </Typography>
+              <Stack
+                direction="row"
+                spacing={1}
+                sx={{ mt: 1.5, alignItems: "center", flexWrap: "wrap", gap: 0.75 }}
+              >
+                <Typography variant="caption" sx={{ fontWeight: 700, color: "text.secondary" }}>
+                  Mode:
+                </Typography>
+                {(
+                  [
+                    { value: "MANUAL_FREE", label: "Manual (₹0)", color: "success" },
+                    { value: "META_TEST", label: "Meta Test", color: "warning" },
+                    { value: "META_LIVE", label: "Meta Live", color: "error" },
+                    { value: "DISABLED", label: "Disabled", color: "default" },
+                  ] as const
+                ).map((opt) => {
+                  const active = (dashboard?.mode || "MANUAL_FREE") === opt.value;
+                  return (
+                    <Chip
+                      key={opt.value}
+                      label={opt.label}
+                      size="small"
+                      color={active ? opt.color : "default"}
+                      variant={active ? "filled" : "outlined"}
+                      onClick={() => {
+                        if (!active) void handleModeSwitch(opt.value);
+                      }}
+                      sx={{
+                        cursor: active ? "default" : "pointer",
+                        fontWeight: active ? 700 : 500,
+                      }}
+                    />
+                  );
+                })}
+                {dashboard?.metaConfig && (
+                  <Chip
+                    size="small"
+                    variant="outlined"
+                    label={
+                      dashboard.metaConfig.isConfigured
+                        ? `Meta ${dashboard.metaConfig.apiVersion} Ready`
+                        : "Meta Token Not Set (Manual Ready)"
+                    }
+                    color={dashboard.metaConfig.isConfigured ? "info" : "default"}
+                  />
+                )}
+                {lastUpdatedAt && (
+                  <Tooltip title="Click to refresh live reminder counts">
+                    <Chip
+                      size="small"
+                      variant="outlined"
+                      color="success"
+                      icon={<AccessTimeOutlined sx={{ fontSize: 14 }} />}
+                      label={`Live · Updated ${new Date(lastUpdatedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })}`}
+                      onClick={() => void loadAll()}
+                      sx={{ cursor: "pointer", fontWeight: 600 }}
+                    />
+                  </Tooltip>
+                )}
+              </Stack>
             </Box>
 
             <Stack direction="row" spacing={1.5} sx={{ flexWrap: "wrap", gap: 1 }}>
@@ -645,7 +1183,16 @@ export default function EyeCheckupRemindersPage() {
 
       {/* Alerts */}
       {error && (
-        <Alert severity="error" onClose={() => setError(null)} sx={{ mb: 2, borderRadius: 2 }}>
+        <Alert
+          severity="error"
+          onClose={() => setError(null)}
+          action={
+            <Button color="inherit" size="small" onClick={() => void loadAll()} disabled={loading}>
+              Retry
+            </Button>
+          }
+          sx={{ mb: 2, borderRadius: 2 }}
+        >
           {error}
         </Alert>
       )}
@@ -988,8 +1535,62 @@ export default function EyeCheckupRemindersPage() {
               sx={{ alignItems: "center", flexWrap: "wrap", gap: 1 }}
             >
               <Typography variant="subtitle1" sx={{ fontWeight: 700 }}>
-                Due Reminders Ready to Send ({dueList.length})
+                Due Reminders Ready to Send ({filteredDueList.length})
               </Typography>
+              <Stack direction="row" spacing={0.75}>
+                <Chip
+                  label={`All (${dueList.length})`}
+                  size="small"
+                  color={dueBucketFilter === "ALL" ? "primary" : "default"}
+                  variant={dueBucketFilter === "ALL" ? "filled" : "outlined"}
+                  onClick={() => {
+                    setDueBucketFilter("ALL");
+                    setDuePage(0);
+                  }}
+                />
+                <Chip
+                  label={`Overdue (${overdueCount})`}
+                  size="small"
+                  color={dueBucketFilter === "OVERDUE" ? "error" : "default"}
+                  variant={dueBucketFilter === "OVERDUE" ? "filled" : "outlined"}
+                  onClick={() => {
+                    setDueBucketFilter("OVERDUE");
+                    setDuePage(0);
+                  }}
+                />
+                <Chip
+                  label={`Due Today (${dueTodayCount})`}
+                  size="small"
+                  color={dueBucketFilter === "DUE_TODAY" ? "warning" : "default"}
+                  variant={dueBucketFilter === "DUE_TODAY" ? "filled" : "outlined"}
+                  onClick={() => {
+                    setDueBucketFilter("DUE_TODAY");
+                    setDuePage(0);
+                  }}
+                />
+              </Stack>
+              <Stack direction="row" spacing={0.75} sx={{ flexWrap: "wrap", gap: 0.5 }}>
+                {(
+                  [
+                    { value: "ALL", label: `All Steps (${dueList.length})` },
+                    { value: 1, label: `Step 1 · Initial (${step1Count})` },
+                    { value: 2, label: `Step 2 · Follow-up (${step2Count})` },
+                    { value: 3, label: `Step 3 · Final (${step3Count})` },
+                  ] as const
+                ).map((s) => (
+                  <Chip
+                    key={String(s.value)}
+                    label={s.label}
+                    size="small"
+                    color={dueStepFilter === s.value ? "secondary" : "default"}
+                    variant={dueStepFilter === s.value ? "filled" : "outlined"}
+                    onClick={() => {
+                      setDueStepFilter(s.value);
+                      setDuePage(0);
+                    }}
+                  />
+                ))}
+              </Stack>
               <TextField
                 size="small"
                 placeholder="Search by customer name or phone..."
@@ -1043,9 +1644,13 @@ export default function EyeCheckupRemindersPage() {
                     <TableCell padding="checkbox">
                       <Checkbox
                         indeterminate={
-                          selectedDueIds.length > 0 && selectedDueIds.length < dueList.length
+                          selectedDueIds.length > 0 &&
+                          selectedDueIds.length < filteredDueList.length
                         }
-                        checked={dueList.length > 0 && selectedDueIds.length === dueList.length}
+                        checked={
+                          filteredDueList.length > 0 &&
+                          selectedDueIds.length === filteredDueList.length
+                        }
                         onChange={handleSelectAllDue}
                       />
                     </TableCell>
@@ -1097,18 +1702,25 @@ export default function EyeCheckupRemindersPage() {
                           )}
                         </TableCell>
                         <TableCell>
-                          <Chip
-                            label={`Step ${item.stepNumber} of 3`}
-                            size="small"
-                            color={
-                              item.stepNumber === 1
-                                ? "primary"
-                                : item.stepNumber === 2
-                                  ? "warning"
-                                  : "error"
-                            }
-                            variant="outlined"
-                          />
+                          <Stack direction="row" spacing={0.75} sx={{ alignItems: "center" }}>
+                            <Chip
+                              label={getStepBadgeLabel(item.stepNumber)}
+                              size="small"
+                              color={
+                                item.stepNumber === 1
+                                  ? "primary"
+                                  : item.stepNumber === 2
+                                    ? "warning"
+                                    : "error"
+                              }
+                              variant="outlined"
+                            />
+                            {item.bucket === "OVERDUE" ? (
+                              <Chip label="Overdue" size="small" color="error" />
+                            ) : (
+                              <Chip label="Due Today" size="small" color="warning" />
+                            )}
+                          </Stack>
                         </TableCell>
                         <TableCell>
                           {item.purchaseDate
@@ -1177,6 +1789,18 @@ export default function EyeCheckupRemindersPage() {
                               </IconButton>
                             </Tooltip>
 
+                            <Tooltip title="Customer Visited / Complete Sequence">
+                              <IconButton
+                                size="small"
+                                color="success"
+                                onClick={() =>
+                                  void handleCompleteVisited(item.sequenceId, item.customerName)
+                                }
+                              >
+                                <TaskAltOutlined fontSize="small" />
+                              </IconButton>
+                            </Tooltip>
+
                             <Tooltip title="Cancel from Reminder List">
                               <IconButton
                                 color="error"
@@ -1199,7 +1823,7 @@ export default function EyeCheckupRemindersPage() {
               <TablePagination
                 rowsPerPageOptions={[5, 10, 25]}
                 component="div"
-                count={dueList.length}
+                count={filteredDueList.length}
                 rowsPerPage={dueRowsPerPage}
                 page={duePage}
                 onPageChange={(_, p) => setDuePage(p)}
@@ -1232,8 +1856,31 @@ export default function EyeCheckupRemindersPage() {
               sx={{ alignItems: "center", flexWrap: "wrap", gap: 1 }}
             >
               <Typography variant="subtitle1" sx={{ fontWeight: 700 }}>
-                Upcoming Scheduled Reminders ({upcomingList.length})
+                Upcoming Scheduled Reminders ({filteredUpcomingList.length})
               </Typography>
+              <Stack direction="row" spacing={0.75}>
+                <Chip
+                  label={`All (${upcomingList.length})`}
+                  size="small"
+                  color={upcomingWindowFilter === "ALL" ? "primary" : "default"}
+                  variant={upcomingWindowFilter === "ALL" ? "filled" : "outlined"}
+                  onClick={() => setUpcomingWindowFilter("ALL")}
+                />
+                <Chip
+                  label={`Next 7 Days (${upcoming7Count})`}
+                  size="small"
+                  color={upcomingWindowFilter === "7D" ? "info" : "default"}
+                  variant={upcomingWindowFilter === "7D" ? "filled" : "outlined"}
+                  onClick={() => setUpcomingWindowFilter("7D")}
+                />
+                <Chip
+                  label={`Next 30 Days (${upcoming30Count})`}
+                  size="small"
+                  color={upcomingWindowFilter === "30D" ? "info" : "default"}
+                  variant={upcomingWindowFilter === "30D" ? "filled" : "outlined"}
+                  onClick={() => setUpcomingWindowFilter("30D")}
+                />
+              </Stack>
               <TextField
                 size="small"
                 placeholder="Search upcoming customer name or phone..."
@@ -1270,7 +1917,7 @@ export default function EyeCheckupRemindersPage() {
                   </TableRow>
                 </TableHead>
                 <TableBody>
-                  {upcomingList.map((item) => (
+                  {filteredUpcomingList.map((item) => (
                     <TableRow key={item.attemptId} hover>
                       <TableCell>
                         <Typography
@@ -1295,9 +1942,15 @@ export default function EyeCheckupRemindersPage() {
                       </TableCell>
                       <TableCell>
                         <Chip
-                          label={`Step ${item.stepNumber} of 3`}
+                          label={getStepBadgeLabel(item.stepNumber)}
                           size="small"
-                          color={item.stepNumber === 2 ? "warning" : "error"}
+                          color={
+                            item.stepNumber === 1
+                              ? "primary"
+                              : item.stepNumber === 2
+                                ? "warning"
+                                : "error"
+                          }
                           variant="outlined"
                         />
                       </TableCell>
@@ -1369,6 +2022,7 @@ export default function EyeCheckupRemindersPage() {
               sx={{ width: 160 }}
             >
               <MenuItem value="">All Statuses</MenuItem>
+              <MenuItem value="ACCEPTED">Accepted (Meta API)</MenuItem>
               <MenuItem value="SENT">Sent</MenuItem>
               <MenuItem value="DELIVERED">Delivered</MenuItem>
               <MenuItem value="FAILED">Failed</MenuItem>
@@ -1430,18 +2084,47 @@ export default function EyeCheckupRemindersPage() {
                           label={item.status}
                           size="small"
                           color={
-                            item.status === "SENT" || item.status === "DELIVERED"
+                            item.status === "SENT" ||
+                            item.status === "DELIVERED" ||
+                            item.status === "ACCEPTED"
                               ? "success"
                               : item.status === "FAILED"
                                 ? "error"
                                 : "default"
                           }
                         />
+                        {item.failureReason && (
+                          <Typography
+                            variant="caption"
+                            color="error"
+                            sx={{ display: "block", mt: 0.5, maxWidth: 220 }}
+                          >
+                            {item.failureReason}
+                          </Typography>
+                        )}
+                        {item.nextCheckupDate && (
+                          <Typography
+                            variant="caption"
+                            color="info.main"
+                            sx={{ display: "block", mt: 0.25 }}
+                          >
+                            Next: {new Date(item.nextCheckupDate).toLocaleDateString("en-GB")}
+                          </Typography>
+                        )}
                       </TableCell>
                       <TableCell>
-                        <Typography variant="caption">
-                          {item.channel || "MANUAL_CLICK_TO_CHAT"}
-                        </Typography>
+                        <Chip
+                          label={item.mode || "MANUAL"}
+                          size="small"
+                          variant="outlined"
+                          color={
+                            item.mode === "META_LIVE"
+                              ? "error"
+                              : item.mode === "META_TEST"
+                                ? "warning"
+                                : "success"
+                          }
+                        />
                       </TableCell>
                       <TableCell>
                         <Typography variant="caption" sx={{ fontWeight: 600 }}>
@@ -1749,10 +2432,7 @@ export default function EyeCheckupRemindersPage() {
                       mt: 0.5,
                     }}
                   >
-                    {tpl.bodyText
-                      .replace(/\{\{customerName\}\}/g, "Ramesh Kumar")
-                      .replace(/\{\{purchaseDate\}\}/g, "2026-04-15")
-                      .replace(/\{\{specsType\}\}/g, "Spectacles")}
+                    <WhatsAppFormattedText text={renderSampleTemplatePreview(tpl.bodyText)} />
                   </Box>
                 </Card>
               </Grid>
@@ -1783,7 +2463,7 @@ export default function EyeCheckupRemindersPage() {
                 fullWidth
                 value={selectedMode}
                 onChange={(e) => setSelectedMode(e.target.value)}
-                helperText="MANUAL_FREE is 100% permanently ₹0 with zero API charges. META_TEST uses official developer sandbox test recipients only."
+                helperText="MANUAL_FREE is 100% ₹0 with zero API charges. META_TEST uses sandbox allowlist. META_LIVE sends real messages via Meta Cloud API."
               >
                 <MenuItem value="DISABLED">
                   DISABLED — No messages sent (Database & queue only)
@@ -1793,6 +2473,9 @@ export default function EyeCheckupRemindersPage() {
                 </MenuItem>
                 <MenuItem value="META_TEST">
                   META_TEST — Meta Cloud API developer test allowlist
+                </MenuItem>
+                <MenuItem value="META_LIVE">
+                  META_LIVE — Meta Cloud API Live Production Mode
                 </MenuItem>
               </TextField>
             </Box>
@@ -1815,20 +2498,35 @@ export default function EyeCheckupRemindersPage() {
               <Typography variant="subtitle2" sx={{ fontWeight: 700, mb: 1 }}>
                 Registered Meta Cloud API Test Recipients
               </Typography>
-              <Typography
-                variant="body2"
-                sx={{
-                  fontFamily: "monospace",
-                  bgcolor: "grey.100",
-                  color: (theme) =>
-                    theme.palette.mode === "dark" ? lightTheme.palette.text.primary : undefined,
-                  p: 1.5,
-                  borderRadius: 2,
-                }}
-              >
+              <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
                 {dashboard?.allowedTestRecipients.join(", ") ||
-                  "None configured (set META_WHATSAPP_TEST_RECIPIENTS in server/.env)"}
+                  "None configured (set META_WA_TEST_RECIPIENT in server/.env)"}
               </Typography>
+              <Stack direction="row" spacing={1.5} sx={{ alignItems: "center", flexWrap: "wrap" }}>
+                <Button
+                  variant="outlined"
+                  color="warning"
+                  size="small"
+                  startIcon={<SendOutlined />}
+                  disabled={directTesting}
+                  onClick={() => void handleDirectMetaTest()}
+                >
+                  {directTesting ? "Sending Test..." : "Send Test Reminder"}
+                </Button>
+                <Typography variant="caption" color="text.secondary">
+                  API {dashboard?.metaConfig?.apiVersion || "v26.0"} ·{" "}
+                  {dashboard?.metaConfig?.isConfigured ? "Token Configured" : "Token Missing"}
+                </Typography>
+              </Stack>
+              {directTestResult && (
+                <Alert
+                  severity={directTestResult.success ? "success" : "error"}
+                  sx={{ mt: 1.5 }}
+                  onClose={() => setDirectTestResult(null)}
+                >
+                  {directTestResult.message}
+                </Alert>
+              )}
             </Box>
 
             <Divider />
@@ -1842,6 +2540,18 @@ export default function EyeCheckupRemindersPage() {
         </Card>
       )}
 
+      {tabIndex === 6 && (
+        <ShortLinksSettingsCard
+          links={shortLinks}
+          isLocalhost={shortLinksLocalhost}
+          onUpdated={(msg) => {
+            showToast(msg, "success");
+            void loadAll();
+          }}
+          onError={(msg) => setError(msg)}
+        />
+      )}
+
       {/* PREVIEW & EDIT DIALOG (SINGLE & SEQUENTIAL BULK SENDING) */}
       <Dialog
         open={!!previewItem}
@@ -1851,38 +2561,93 @@ export default function EyeCheckupRemindersPage() {
         fullWidth
       >
         <DialogTitle
-          sx={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}
+          sx={{
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center",
+            py: 1.5,
+          }}
         >
-          <Box>
-            <Typography variant="subtitle1" sx={{ fontWeight: 800 }}>
-              {bulkQueueIndex !== null
-                ? `Sequential Send: Customer ${bulkQueueIndex + 1} of ${bulkQueue.length}`
-                : `Reminder Preview — Step ${previewItem?.stepNumber} of 3`}
-            </Typography>
+          <Box sx={{ flex: 1, mr: 2 }}>
+            <Stack direction="row" spacing={1} sx={{ alignItems: "center", flexWrap: "wrap" }}>
+              <Typography variant="subtitle1" sx={{ fontWeight: 800 }}>
+                {bulkQueueIndex !== null
+                  ? `Bulk Queue: ${bulkQueueIndex + 1} / ${bulkQueue.length}`
+                  : "Reminder Preview"}
+              </Typography>
+              {previewItem && (
+                <Chip
+                  label={getStepBadgeLabel(previewItem.stepNumber)}
+                  size="small"
+                  color={
+                    previewItem.stepNumber === 1
+                      ? "primary"
+                      : previewItem.stepNumber === 2
+                        ? "warning"
+                        : "error"
+                  }
+                  variant="outlined"
+                />
+              )}
+            </Stack>
             {bulkQueueIndex !== null && (
               <LinearProgress
                 variant="determinate"
                 value={((bulkQueueIndex + 1) / bulkQueue.length) * 100}
-                sx={{ mt: 1, borderRadius: 1 }}
+                sx={{
+                  mt: 0.75,
+                  height: 6,
+                  borderRadius: 3,
+                  transition: "all 0.3s ease",
+                }}
               />
             )}
           </Box>
-          <Chip label={dashboard?.mode || "DISABLED"} size="small" />
+          <Chip label={dashboard?.mode || "MANUAL_FREE"} size="small" />
         </DialogTitle>
-        <DialogContent dividers>
+        <DialogContent dividers sx={{ py: 2 }}>
           {previewItem && (
-            <Stack spacing={2.5}>
-              <Box sx={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+            <Stack
+              key={previewItem.attemptId}
+              spacing={1.75}
+              sx={{
+                "@keyframes bulkSlidePulse": {
+                  "0%": {
+                    opacity: 0.4,
+                    transform: "translateX(18px)",
+                    boxShadow: "0 0 0 2px rgba(34,197,94,0.5)",
+                  },
+                  "60%": {
+                    opacity: 1,
+                    transform: "translateX(0)",
+                    boxShadow: "0 0 0 3px rgba(34,197,94,0.28)",
+                  },
+                  "100%": {
+                    opacity: 1,
+                    transform: "translateX(0)",
+                    boxShadow: "0 0 0 0 rgba(34,197,94,0)",
+                  },
+                },
+                animation: "bulkSlidePulse 0.42s ease-out",
+                borderRadius: 2,
+              }}
+            >
+              <Box
+                sx={{
+                  display: "flex",
+                  justifyContent: "space-between",
+                  alignItems: "center",
+                  flexWrap: "wrap",
+                  gap: 1,
+                }}
+              >
                 <Box>
-                  <Typography variant="caption" color="text.secondary">
-                    Customer
-                  </Typography>
                   <Typography
                     component={Link}
                     to={`/customers/${previewItem.customerId}`}
-                    variant="body1"
+                    variant="subtitle1"
                     sx={{
-                      fontWeight: 700,
+                      fontWeight: 800,
                       color: (theme) =>
                         theme.palette.mode === "dark" ? "primary.light" : "primary.main",
                       textDecoration: "none",
@@ -1892,7 +2657,7 @@ export default function EyeCheckupRemindersPage() {
                     }}
                   >
                     {previewItem.customerName}
-                    <OpenInNewOutlined sx={{ fontSize: 16 }} />
+                    <OpenInNewOutlined sx={{ fontSize: 15 }} />
                   </Typography>
                   {previewItem.normalizedPhone && (
                     <Typography
@@ -1905,119 +2670,201 @@ export default function EyeCheckupRemindersPage() {
                   )}
                 </Box>
 
-                <Chip
-                  label={`Consent: ${previewItem.consentStatus}`}
-                  size="small"
-                  color={previewItem.consentStatus === "OPTED_IN" ? "success" : "default"}
-                />
+                <Stack direction="row" spacing={0.75} sx={{ alignItems: "center" }}>
+                  <Chip
+                    label={previewViewMode === "preview" ? "WhatsApp Preview" : "Editing Text"}
+                    size="small"
+                    color="primary"
+                    variant={previewViewMode === "preview" ? "filled" : "outlined"}
+                    onClick={() =>
+                      setPreviewViewMode((m) => (m === "preview" ? "edit" : "preview"))
+                    }
+                    sx={{ cursor: "pointer" }}
+                  />
+                  <Button
+                    size="small"
+                    variant="text"
+                    onClick={() =>
+                      setPreviewViewMode((m) => (m === "preview" ? "edit" : "preview"))
+                    }
+                    sx={{ textTransform: "none", minWidth: 0, px: 1 }}
+                  >
+                    {previewViewMode === "preview" ? "Edit Message" : "Show Preview"}
+                  </Button>
+                </Stack>
               </Box>
 
-              <Box>
-                <Stack
-                  direction="row"
-                  sx={{ justifyContent: "space-between", alignItems: "center", mb: 0.75 }}
-                >
-                  <Typography variant="caption" sx={{ fontWeight: 700, color: "text.secondary" }}>
-                    Personalized Message (Editable Before Sending)
-                  </Typography>
-                  {customMessageOverride !== null &&
-                    customMessageOverride !== previewItem.renderedMessage && (
-                      <Button
-                        size="small"
-                        variant="text"
-                        color="primary"
-                        sx={{ fontSize: "0.75rem", py: 0, textTransform: "none" }}
-                        onClick={() => setCustomMessageOverride(null)}
-                      >
-                        Reset to Default
-                      </Button>
-                    )}
-                </Stack>
-                <TextField
-                  fullWidth
-                  multiline
-                  minRows={4}
-                  maxRows={8}
-                  value={activeMessage}
-                  onChange={(e) => setCustomMessageOverride(e.target.value)}
-                  placeholder="Type WhatsApp reminder message..."
-                  helperText={`${activeMessage.length} characters — personalized for Harshu Chasma Ghar`}
+              {shortLinksLocalhost &&
+                (activeMessage.includes("/r/") || activeMessage.includes("localhost")) && (
+                  <Alert severity="warning" sx={{ py: 0.5 }}>
+                    <strong>Localhost Short Link Detected:</strong> Set <code>PUBLIC_APP_URL</code>{" "}
+                    in <code>server/.env</code> to your live domain before sending short links to
+                    real customers.
+                  </Alert>
+                )}
+
+              {previewViewMode === "preview" ? (
+                <Box
                   sx={{
                     bgcolor: "#F0FDF4",
-                    "& .MuiInputBase-input": {
-                      color: (theme) =>
-                        theme.palette.mode === "dark" ? lightTheme.palette.text.primary : undefined,
-                      "&::placeholder": {
+                    color: (theme) =>
+                      theme.palette.mode === "dark" ? lightTheme.palette.text.primary : undefined,
+                    p: 1.5,
+                    borderRadius: 2,
+                    border: "1px solid #86EFAC",
+                    fontSize: "0.85rem",
+                    maxHeight: 220,
+                    overflowY: "auto",
+                  }}
+                >
+                  <WhatsAppFormattedText text={activeMessage} />
+                </Box>
+              ) : (
+                <Box>
+                  <Stack
+                    direction="row"
+                    sx={{ justifyContent: "space-between", alignItems: "center", mb: 0.5 }}
+                  >
+                    <Typography variant="caption" sx={{ fontWeight: 700, color: "text.secondary" }}>
+                      Edit Message Before Sending
+                    </Typography>
+                    {customMessageOverride !== null &&
+                      customMessageOverride !== previewItem.renderedMessage && (
+                        <Button
+                          size="small"
+                          variant="text"
+                          color="primary"
+                          sx={{ fontSize: "0.75rem", py: 0, textTransform: "none" }}
+                          onClick={() => setCustomMessageOverride(null)}
+                        >
+                          Reset to Default
+                        </Button>
+                      )}
+                  </Stack>
+                  <TextField
+                    fullWidth
+                    multiline
+                    minRows={5}
+                    maxRows={9}
+                    value={activeMessage}
+                    onChange={(e) => setCustomMessageOverride(e.target.value)}
+                    placeholder="Type WhatsApp reminder message..."
+                    helperText={`${activeMessage.length} chars · Exact spacing & *bold* preserved`}
+                    sx={{
+                      bgcolor: "#F0FDF4",
+                      "& .MuiInputBase-input": {
+                        fontFamily: "monospace",
+                        fontSize: "0.84rem",
                         color: (theme) =>
                           theme.palette.mode === "dark"
-                            ? lightTheme.palette.text.secondary
+                            ? lightTheme.palette.text.primary
                             : undefined,
-                        opacity: (theme) => (theme.palette.mode === "dark" ? 1 : undefined),
                       },
-                    },
-                    "& .MuiFormHelperText-root": {
-                      color: (theme) =>
-                        theme.palette.mode === "dark"
-                          ? lightTheme.palette.text.secondary
-                          : undefined,
-                    },
-                    "& .MuiOutlinedInput-root": {
-                      "& fieldset": { borderColor: "#86EFAC" },
-                      "&:hover fieldset": { borderColor: "#4ADE80" },
-                      "&.Mui-focused fieldset": { borderColor: "#22C55E" },
-                    },
-                  }}
-                />
-              </Box>
+                    }}
+                  />
+                </Box>
+              )}
 
-              <Alert severity="info" icon={<InfoOutlined fontSize="inherit" />}>
-                {dashboard?.mode === "MANUAL_FREE" &&
-                  "Click 'Open WhatsApp' to chat directly in WhatsApp Web/App. After sending, click 'Confirm Sent' to advance sequence by 3 days."}
-                {dashboard?.mode === "META_TEST" &&
-                  "Test via Meta Cloud API sandbox strictly for registered test recipient numbers."}
-                {dashboard?.mode === "DISABLED" &&
-                  "Messaging is currently DISABLED. Change mode to MANUAL_FREE in Settings to send."}
-              </Alert>
+              {previewItem && dashboard?.mode === "MANUAL_FREE" && (
+                <Stack
+                  direction={{ xs: "column", sm: "row" }}
+                  spacing={1}
+                  sx={{ alignItems: { sm: "center" }, justifyContent: "space-between" }}
+                >
+                  <TextField
+                    type="date"
+                    size="small"
+                    label="Reschedule Next Checkup (Optional)"
+                    value={nextCheckupInput}
+                    onChange={(e) => setNextCheckupInput(e.target.value)}
+                    slotProps={{ inputLabel: { shrink: true } }}
+                    sx={{ flex: 1 }}
+                  />
+                  <Typography
+                    variant="caption"
+                    color="text.secondary"
+                    sx={{ whiteSpace: "nowrap" }}
+                  >
+                    Shortcuts: <code>Enter</code> WhatsApp · <code>Shift+Enter</code> Sent
+                    {bulkQueueIndex !== null ? " · Esc Pause" : ""}
+                  </Typography>
+                </Stack>
+              )}
+
+              {metaSendError && (
+                <Alert
+                  severity="error"
+                  action={
+                    <Button
+                      color="inherit"
+                      size="small"
+                      sx={{ fontWeight: 700 }}
+                      onClick={() => void handleFallbackToManual()}
+                    >
+                      Switch to Manual Mode
+                    </Button>
+                  }
+                >
+                  Meta API Error: {metaSendError}
+                </Alert>
+              )}
             </Stack>
           )}
         </DialogContent>
-        <DialogActions sx={{ justifyContent: "space-between", px: 3, pb: 2.5 }}>
-          <Box>
+        <DialogActions
+          sx={{ justifyContent: "space-between", flexWrap: "wrap", gap: 1, px: 2.5, py: 1.5 }}
+        >
+          <Stack direction="row" spacing={1}>
             {bulkQueueIndex !== null ? (
               <Button
                 color="inherit"
+                size="small"
                 onClick={handleCancelBulkWorkflow}
                 startIcon={<CloseOutlined />}
               >
-                Cancel Remaining
+                Pause Queue
               </Button>
             ) : (
               previewItem && (
                 <Button
-                  color="error"
+                  color="success"
                   variant="outlined"
                   size="small"
-                  startIcon={<DeleteOutlined />}
+                  startIcon={<TaskAltOutlined />}
                   onClick={() => {
-                    void handleCancel(previewItem.sequenceId, previewItem.customerName);
+                    void handleCompleteVisited(previewItem.sequenceId, previewItem.customerName);
                     closePreview();
                   }}
                 >
-                  Cancel Reminder
+                  Customer Visited
                 </Button>
               )
             )}
-          </Box>
+          </Stack>
 
-          <Stack direction="row" spacing={1}>
+          <Stack direction="row" spacing={1} sx={{ flexWrap: "wrap", gap: 0.75 }}>
             {bulkQueueIndex !== null && (
               <Button
                 variant="outlined"
                 color="inherit"
+                size="small"
+                disabled={bulkActionBusy}
                 startIcon={<SkipNextOutlined />}
                 onClick={handleBulkSkipCurrent}
               >
-                Skip Customer
+                Skip
+              </Button>
+            )}
+
+            {previewItem && (
+              <Button
+                variant="outlined"
+                color="inherit"
+                size="small"
+                startIcon={<ContentCopyOutlined />}
+                onClick={() => void handleCopyMessage()}
+              >
+                {copiedMsg ? "Copied!" : "Copy"}
               </Button>
             )}
 
@@ -2026,40 +2873,65 @@ export default function EyeCheckupRemindersPage() {
                 <Button
                   variant="outlined"
                   color="success"
+                  size="small"
                   startIcon={<WhatsAppIcon />}
-                  onClick={() =>
-                    window.open(dynamicClickToChatUrl, "_blank", "noopener,noreferrer")
-                  }
+                  onClick={handleOpenWhatsAppLink}
                 >
                   Open WhatsApp
                 </Button>
                 <Button
+                  ref={confirmSentBtnRef}
                   variant="contained"
-                  color="primary"
+                  color={highlightConfirmBtn ? "success" : "primary"}
+                  size="small"
+                  disabled={bulkActionBusy}
                   startIcon={<CheckCircleOutlined />}
                   onClick={() => {
                     if (bulkQueueIndex !== null) {
                       void handleBulkConfirmSentCurrent();
                     } else {
-                      void handleConfirmSent(previewItem.attemptId, activeMessage);
+                      void handleConfirmSent(
+                        previewItem.attemptId,
+                        activeMessage,
+                        nextCheckupInput || undefined,
+                      );
                     }
                   }}
+                  sx={
+                    highlightConfirmBtn
+                      ? {
+                          "@keyframes confirmPulse": {
+                            "0%": { boxShadow: "0 0 0 0 rgba(34,197,94,0.75)" },
+                            "70%": { boxShadow: "0 0 0 10px rgba(34,197,94,0)" },
+                            "100%": { boxShadow: "0 0 0 0 rgba(34,197,94,0)" },
+                          },
+                          animation: "confirmPulse 1.1s infinite",
+                          fontWeight: 700,
+                        }
+                      : undefined
+                  }
                 >
-                  Confirm Sent
+                  {bulkActionBusy ? "Saving..." : "Mark as Sent"}
                 </Button>
               </>
             )}
 
-            {previewItem && dashboard?.mode === "META_TEST" && (
-              <Button
-                variant="contained"
-                color="warning"
-                startIcon={<SendOutlined />}
-                onClick={() => void handleSendMetaTest(previewItem.attemptId, activeMessage)}
-              >
-                Send Meta Test API
-              </Button>
-            )}
+            {previewItem &&
+              (dashboard?.mode === "META_TEST" || dashboard?.mode === "META_LIVE") && (
+                <Button
+                  variant="contained"
+                  color={dashboard.mode === "META_LIVE" ? "error" : "warning"}
+                  startIcon={<SendOutlined />}
+                  disabled={metaSending}
+                  onClick={() => void handleSendMetaTest(previewItem.attemptId, activeMessage)}
+                >
+                  {metaSending
+                    ? "Sending..."
+                    : dashboard.mode === "META_LIVE"
+                      ? "Send via Meta Live"
+                      : "Send Meta Test API"}
+                </Button>
+              )}
 
             {bulkQueueIndex === null && <Button onClick={closePreview}>Close</Button>}
           </Stack>
@@ -2120,17 +2992,85 @@ export default function EyeCheckupRemindersPage() {
                 value={editingTemplate.title}
                 onChange={(e) => setEditingTemplate({ ...editingTemplate, title: e.target.value })}
               />
+              <Box>
+                <Typography
+                  variant="caption"
+                  sx={{ fontWeight: 700, color: "text.secondary", display: "block", mb: 0.75 }}
+                >
+                  Insert Auto-Fetched Variable or WhatsApp Formatting:
+                </Typography>
+                <Stack direction="row" spacing={0.75} sx={{ flexWrap: "wrap", gap: 0.75 }}>
+                  {[
+                    { label: "+ Customer Name", val: "{{customerName}}" },
+                    { label: "+ Purchase Date", val: "{{purchaseDate}}" },
+                    { label: "+ Specs Type", val: "{{specsType}}" },
+                    { label: "+ Shop Name", val: "{{shopName}}" },
+                    { label: "+ Review Link", val: "{{reviewLink}}" },
+                    { label: "+ Insta Link", val: "{{instaLink}}" },
+                  ].map((v) => (
+                    <Chip
+                      key={v.val}
+                      label={v.label}
+                      size="small"
+                      variant="outlined"
+                      color="primary"
+                      onClick={() => insertIntoEditingTemplate(v.val)}
+                      sx={{ cursor: "pointer" }}
+                    />
+                  ))}
+                  <Chip
+                    label="*Bold*"
+                    size="small"
+                    variant="outlined"
+                    onClick={() => insertIntoEditingTemplate("", ["*", "*"])}
+                    sx={{ cursor: "pointer", fontWeight: 700 }}
+                  />
+                  <Chip
+                    label="_Italic_"
+                    size="small"
+                    variant="outlined"
+                    onClick={() => insertIntoEditingTemplate("", ["_", "_"])}
+                    sx={{ cursor: "pointer", fontStyle: "italic" }}
+                  />
+                </Stack>
+              </Box>
+
               <TextField
                 fullWidth
                 multiline
-                rows={4}
-                label="Template Message"
+                minRows={7}
+                maxRows={14}
+                inputRef={templateBodyInputRef}
+                label="Template Message (Exact Spacing & Line Breaks Preserved)"
                 value={editingTemplate.bodyText}
                 onChange={(e) =>
                   setEditingTemplate({ ...editingTemplate, bodyText: e.target.value })
                 }
-                helperText="Variables: {{customerName}}, {{purchaseDate}}, {{specsType}}"
+                helperText="Every line break, blank line, space, and *bold* marker is sent 1:1 to WhatsApp."
+                sx={{ "& textarea": { fontFamily: "monospace", fontSize: "0.85rem" } }}
               />
+
+              <Box>
+                <Typography variant="caption" sx={{ fontWeight: 700, color: "text.secondary" }}>
+                  Live WhatsApp Preview (Sample Customer):
+                </Typography>
+                <Box
+                  sx={{
+                    bgcolor: "#F0FDF4",
+                    color: (theme) =>
+                      theme.palette.mode === "dark" ? lightTheme.palette.text.primary : undefined,
+                    p: 1.5,
+                    borderRadius: 2,
+                    border: "1px solid #BBF7D0",
+                    fontSize: "0.84rem",
+                    mt: 0.5,
+                  }}
+                >
+                  <WhatsAppFormattedText
+                    text={renderSampleTemplatePreview(editingTemplate.bodyText)}
+                  />
+                </Box>
+              </Box>
             </Stack>
           )}
         </DialogContent>
@@ -2289,6 +3229,52 @@ export default function EyeCheckupRemindersPage() {
           <Button onClick={() => setEarlySendOpen(false)}>Close</Button>
         </DialogActions>
       </Dialog>
+
+      {/* CONFIRM META_LIVE MODE DIALOG */}
+      <Dialog
+        open={!!liveConfirmTarget}
+        onClose={() => setLiveConfirmTarget(null)}
+        maxWidth="xs"
+        fullWidth
+      >
+        <DialogTitle sx={{ fontWeight: 700, color: "error.main" }}>
+          Enable Meta Live Mode?
+        </DialogTitle>
+        <DialogContent dividers>
+          <Typography variant="body2" sx={{ mb: 1.5 }}>
+            Switching to <strong>META_LIVE</strong> allows sending real WhatsApp messages to
+            customer phone numbers via the Meta Cloud API.
+          </Typography>
+          <Alert severity="warning">
+            Ensure your Meta Access Token, Phone Number ID, and approved Utility template are
+            configured in <code>server/.env</code>. Outside Meta&apos;s free tier, utility
+            conversations may incur charges.
+          </Alert>
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setLiveConfirmTarget(null)}>Cancel</Button>
+          <Button variant="contained" color="error" onClick={() => void handleConfirmLiveMode()}>
+            Yes, Enable Meta Live
+          </Button>
+        </DialogActions>
+      </Dialog>
+
+      {/* CRISP PER-ACTION TOAST NOTIFICATION */}
+      <Snackbar
+        open={toast.open}
+        autoHideDuration={3500}
+        onClose={() => setToast((t) => ({ ...t, open: false }))}
+        anchorOrigin={{ vertical: "bottom", horizontal: "center" }}
+      >
+        <Alert
+          severity={toast.severity}
+          variant="filled"
+          onClose={() => setToast((t) => ({ ...t, open: false }))}
+          sx={{ width: "100%", fontWeight: 600 }}
+        >
+          {toast.message}
+        </Alert>
+      </Snackbar>
     </Box>
   );
 }

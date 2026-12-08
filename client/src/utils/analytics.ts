@@ -182,6 +182,20 @@ export function formatTrendLabel(label: string, compact = false): string {
 
   return text;
 }
+
+export function compactRupee(value: number): string {
+  if (Math.abs(value) >= 100000) return `₹${(value / 100000).toFixed(1)}L`;
+  if (Math.abs(value) >= 1000) return `₹${(value / 1000).toFixed(1)}k`;
+  return `₹${Math.round(value)}`;
+}
+
+export function sliceColor(index: number, name?: string): string {
+  if (name) {
+    const known = ["Frame Only", "Lens Only", "Frame + Lens", "Male", "Female", "Other", "Unknown"];
+    if (known.includes(name)) return categoryColor(name);
+  }
+  return analyticsColors[index % analyticsColors.length];
+}
 export function reportParams(
   filters: AnalyticsFilters,
   extra: Record<string, string | number | undefined> = {},

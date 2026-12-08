@@ -1,3 +1,4 @@
+import { timingSafeEqual } from "node:crypto";
 import { Request, Response, NextFunction } from "express";
 import { prisma } from "../config/database";
 import { syncReminderEligibility } from "../services/reminderEligibilityService";
@@ -6,9 +7,19 @@ import {
   advanceSequenceAfterMetaApiSend,
 } from "../services/reminderSequenceService";
 import {
-  sendMetaCloudApiTest,
+  sendMetaCloudApiReminder,
+  sendDirectMetaTestReminder,
   getMetaTestAllowedRecipients,
-} from "../services/metaWhatsAppTestService";
+} from "../services/metaWhatsAppService";
+import { getMetaWhatsAppConfig } from "../config/metaWhatsAppConfig";
+import { getShopId } from "../services/shopService";
+import {
+  ensureDefaultShortLinks,
+  getPublicAppBaseUrl,
+  getShopShortLinkVariables,
+  sanitizeShortLinkSlug,
+  validateShortLinkTargetUrl,
+} from "../services/shortLinkService";
 import {
   verifyMetaWebhookHandshake,
   verifyMetaSignature,
@@ -18,22 +29,17 @@ import {
   buildWhatsAppClickToChatUrl,
   renderReminderTemplate,
   normalizeWhatsAppNumber,
+  classifyReminderBucket,
   DEFAULT_REMINDER_TEMPLATES,
 } from "../services/reminderUtils";
 import { HttpError } from "../utils/errors";
-import { shopToday } from "../utils/date";
+import { shopToday, shopAddDays, formatShopDate } from "../utils/date";
 
 /**
  * Helper to get active shop for request.
  */
-async function getShopIdForRequest(req: Request): Promise<string> {
-  const shop = await prisma.shop.findFirst({
-    select: { id: true },
-  });
-  if (!shop) {
-    throw new HttpError("No shop found in system", 404);
-  }
-  return shop.id;
+async function getShopIdForRequest(_req: Request): Promise<string> {
+  return getShopId();
 }
 
 /**
@@ -44,80 +50,158 @@ export async function getReminderDashboardHandler(req: Request, res: Response, n
   try {
     const shopId = await getShopIdForRequest(req);
     const today = shopToday();
+    const tomorrow = shopAddDays(1);
+    const plus7End = shopAddDays(8);
+    const plus30End = shopAddDays(31);
 
-    const [
-      setting,
-      templates,
-      dueCount,
-      upcomingCount,
-      completedCount,
-      pausedCount,
-      cancelledCount,
-      totalEligibleCount,
-      confirmedSentCount,
-      failedCount,
-    ] = await Promise.all([
-      prisma.shopReminderSetting.findUnique({ where: { shopId } }),
-      prisma.reminderTemplate.findMany({ where: { shopId }, orderBy: { stepNumber: "asc" } }),
-      prisma.reminderAttempt.count({
-        where: {
-          sequence: { shopId, status: { in: ["SCHEDULED", "IN_PROGRESS"] } },
-          status: "PENDING",
-          scheduledFor: { lte: today },
-        },
-      }),
-      prisma.reminderAttempt.count({
-        where: {
-          sequence: { shopId, status: { in: ["SCHEDULED", "IN_PROGRESS"] } },
-          status: "PENDING",
-          scheduledFor: { gt: today },
-        },
-      }),
-      prisma.reminderSequence.count({
-        where: { shopId, status: "COMPLETED" },
-      }),
-      prisma.reminderSequence.count({
-        where: { shopId, status: "PAUSED" },
-      }),
-      prisma.reminderSequence.count({
-        where: { shopId, status: "CANCELLED" },
-      }),
-      prisma.reminderSequence.count({
-        where: { shopId, status: { in: ["SCHEDULED", "IN_PROGRESS", "PAUSED"] } },
-      }),
-      prisma.reminderAttempt.count({
-        where: {
-          sequence: { shopId },
-          status: { in: ["SENT", "DELIVERED"] },
-        },
-      }),
-      prisma.reminderAttempt.count({
-        where: {
-          sequence: { shopId },
-          status: "FAILED",
-        },
-      }),
-    ]);
+    type AttemptStatsRow = {
+      overdue: bigint;
+      due_today: bigint;
+      upcoming_7d: bigint;
+      upcoming_30d: bigint;
+      upcoming_total: bigint;
+      confirmed_sent: bigint;
+      failed_count: bigint;
+      step1_due: bigint;
+      step2_due: bigint;
+      step3_due: bigint;
+    };
+
+    const [setting, templates, sequenceGroups, attemptStatsRows, shortLinksInfo] =
+      await Promise.all([
+        prisma.shopReminderSetting.findUnique({ where: { shopId } }),
+        prisma.reminderTemplate.findMany({ where: { shopId }, orderBy: { stepNumber: "asc" } }),
+        prisma.reminderSequence.groupBy({
+          by: ["status"],
+          where: { shopId },
+          _count: { _all: true },
+        }),
+        prisma.$queryRaw<AttemptStatsRow[]>`
+          SELECT
+            COUNT(*) FILTER (
+              WHERE ra.status = 'PENDING'
+                AND rs.status IN ('SCHEDULED', 'IN_PROGRESS')
+                AND ra."scheduledFor" < ${today}
+            ) AS overdue,
+            COUNT(*) FILTER (
+              WHERE ra.status = 'PENDING'
+                AND rs.status IN ('SCHEDULED', 'IN_PROGRESS')
+                AND ra."scheduledFor" >= ${today}
+                AND ra."scheduledFor" < ${tomorrow}
+            ) AS due_today,
+            COUNT(*) FILTER (
+              WHERE ra.status = 'PENDING'
+                AND rs.status IN ('SCHEDULED', 'IN_PROGRESS')
+                AND ra."scheduledFor" >= ${tomorrow}
+                AND ra."scheduledFor" < ${plus7End}
+            ) AS upcoming_7d,
+            COUNT(*) FILTER (
+              WHERE ra.status = 'PENDING'
+                AND rs.status IN ('SCHEDULED', 'IN_PROGRESS')
+                AND ra."scheduledFor" >= ${tomorrow}
+                AND ra."scheduledFor" < ${plus30End}
+            ) AS upcoming_30d,
+            COUNT(*) FILTER (
+              WHERE ra.status = 'PENDING'
+                AND rs.status IN ('SCHEDULED', 'IN_PROGRESS')
+                AND ra."scheduledFor" >= ${tomorrow}
+            ) AS upcoming_total,
+            COUNT(*) FILTER (
+              WHERE ra.status IN ('ACCEPTED', 'SENT', 'DELIVERED')
+            ) AS confirmed_sent,
+            COUNT(*) FILTER (
+              WHERE ra.status = 'FAILED'
+            ) AS failed_count,
+            COUNT(*) FILTER (
+              WHERE ra.status = 'PENDING'
+                AND rs.status IN ('SCHEDULED', 'IN_PROGRESS')
+                AND ra."scheduledFor" < ${tomorrow}
+                AND ra."stepNumber" = 1
+            ) AS step1_due,
+            COUNT(*) FILTER (
+              WHERE ra.status = 'PENDING'
+                AND rs.status IN ('SCHEDULED', 'IN_PROGRESS')
+                AND ra."scheduledFor" < ${tomorrow}
+                AND ra."stepNumber" = 2
+            ) AS step2_due,
+            COUNT(*) FILTER (
+              WHERE ra.status = 'PENDING'
+                AND rs.status IN ('SCHEDULED', 'IN_PROGRESS')
+                AND ra."scheduledFor" < ${tomorrow}
+                AND ra."stepNumber" = 3
+            ) AS step3_due
+          FROM "ReminderAttempt" ra
+          INNER JOIN "ReminderSequence" rs ON rs.id = ra."sequenceId"
+          WHERE rs."shopId" = ${shopId}
+        `,
+        getShopShortLinkVariables(shopId),
+      ]);
+
+    const seqCountByStatus = new Map<string, number>();
+    for (const row of sequenceGroups) {
+      seqCountByStatus.set(row.status, row._count._all);
+    }
+
+    const completedCount = seqCountByStatus.get("COMPLETED") ?? 0;
+    const pausedCount = seqCountByStatus.get("PAUSED") ?? 0;
+    const cancelledCount = seqCountByStatus.get("CANCELLED") ?? 0;
+    const totalEligibleCount =
+      (seqCountByStatus.get("SCHEDULED") ?? 0) +
+      (seqCountByStatus.get("IN_PROGRESS") ?? 0) +
+      pausedCount;
+
+    const agg = attemptStatsRows[0];
+    const overdueCount = Number(agg?.overdue ?? 0);
+    const dueTodayCount = Number(agg?.due_today ?? 0);
+    const dueCount = overdueCount + dueTodayCount;
+    const upcoming7dCount = Number(agg?.upcoming_7d ?? 0);
+    const upcoming30dCount = Number(agg?.upcoming_30d ?? 0);
+    const upcomingCount = Number(agg?.upcoming_total ?? 0);
+    const confirmedSentCount = Number(agg?.confirmed_sent ?? 0);
+    const failedCount = Number(agg?.failed_count ?? 0);
 
     const allowedTestRecipients = getMetaTestAllowedRecipients();
+    const metaCfg = getMetaWhatsAppConfig();
 
     res.json({
       success: true,
       data: {
-        mode: setting?.mode || "DISABLED",
+        mode: setting?.mode || "MANUAL_FREE",
         optOutKeywords: setting?.optOutKeywords || "STOP,UNSUBSCRIBE,CANCEL",
         templates,
         allowedTestRecipients,
+        shortLinksConfig: {
+          baseUrl: shortLinksInfo.baseUrl,
+          isLocalhost: shortLinksInfo.isLocalhost,
+          reviewLink: shortLinksInfo.reviewLink,
+          instaLink: shortLinksInfo.instaLink,
+        },
+        metaConfig: {
+          isConfigured: metaCfg.isConfigured,
+          apiVersion: metaCfg.apiVersion,
+          envMode: metaCfg.envMode,
+          defaultTemplateName: metaCfg.defaultTemplateName || null,
+        },
         stats: {
           totalEligible: totalEligibleCount,
           due: dueCount,
+          overdue: overdueCount,
+          dueToday: dueTodayCount,
           upcoming: upcomingCount,
+          upcoming7d: upcoming7dCount,
+          upcoming30d: upcoming30dCount,
           confirmedSent: confirmedSentCount,
           paused: pausedCount,
           cancelled: cancelledCount,
           completed: completedCount,
           failedOrUnresolved: failedCount,
+          stepCounts: {
+            step1: Number(agg?.step1_due ?? 0),
+            step2: Number(agg?.step2_due ?? 0),
+            step3: Number(agg?.step3_due ?? 0),
+          },
         },
+        syncedAt: new Date().toISOString(),
       },
     });
   } catch (err) {
@@ -133,12 +217,13 @@ export async function getDueRemindersHandler(req: Request, res: Response, next: 
   try {
     const shopId = await getShopIdForRequest(req);
     const today = shopToday();
+    const tomorrow = shopAddDays(1);
     const search = req.query.search as string | undefined;
 
     const where: any = {
       sequence: { shopId, status: { in: ["SCHEDULED", "IN_PROGRESS"] } },
       status: "PENDING",
-      scheduledFor: { lte: today },
+      scheduledFor: { lt: tomorrow },
     };
 
     if (search && search.trim()) {
@@ -169,17 +254,23 @@ export async function getDueRemindersHandler(req: Request, res: Response, next: 
       orderBy: { scheduledFor: "asc" },
     });
 
+    const shortVars = await getShopShortLinkVariables(shopId);
     const items = dueAttempts.map((att) => {
       const cust = att.sequence.customer;
       const purchase = att.sequence.purchaseRecord;
+      const storeName =
+        att.sequence.shop?.name && !att.sequence.shop.name.includes("Demo")
+          ? att.sequence.shop.name
+          : "Harshu Chasma Ghar";
       const bodyTemplate = att.template?.bodyText || att.messageContent;
       const rendered = renderReminderTemplate(bodyTemplate, {
         customerName: cust.name,
-        purchaseDate: purchase.purchaseDate
-          ? purchase.purchaseDate.toISOString().slice(0, 10)
-          : undefined,
-        specsType: purchase.specsType || undefined,
+        purchaseDate: purchase?.purchaseDate ? formatShopDate(purchase.purchaseDate) : undefined,
+        specsType: purchase?.specsType || undefined,
         stepNumber: att.stepNumber,
+        shopName: storeName,
+        reviewLink: shortVars.reviewLink,
+        instaLink: shortVars.instaLink,
       });
 
       const clickToChatUrl = buildWhatsAppClickToChatUrl(att.recipientPhone, rendered);
@@ -190,6 +281,7 @@ export async function getDueRemindersHandler(req: Request, res: Response, next: 
         sequenceId: att.sequenceId,
         stepNumber: att.stepNumber,
         scheduledFor: att.scheduledFor,
+        bucket: classifyReminderBucket(att.scheduledFor, today),
         customerId: cust.id,
         customerName: cust.name,
         mobNumber: cust.mobNumber,
@@ -197,7 +289,7 @@ export async function getDueRemindersHandler(req: Request, res: Response, next: 
         isValidPhone: phoneNorm.isValid,
         phoneError: phoneNorm.error,
         consentStatus: cust.consent?.status || "UNSPECIFIED",
-        purchaseDate: purchase.purchaseDate,
+        purchaseDate: purchase?.purchaseDate ?? null,
         renderedMessage: rendered,
         clickToChatUrl,
       };
@@ -217,12 +309,13 @@ export async function getUpcomingRemindersHandler(req: Request, res: Response, n
   try {
     const shopId = await getShopIdForRequest(req);
     const today = shopToday();
+    const tomorrow = shopAddDays(1);
     const search = req.query.search as string | undefined;
 
     const where: any = {
       sequence: { shopId, status: { in: ["SCHEDULED", "IN_PROGRESS"] } },
       status: "PENDING",
-      scheduledFor: { gt: today },
+      scheduledFor: { gte: tomorrow },
     };
 
     if (search && search.trim()) {
@@ -254,17 +347,23 @@ export async function getUpcomingRemindersHandler(req: Request, res: Response, n
       take: 100,
     });
 
+    const shortVars = await getShopShortLinkVariables(shopId);
     const items = upcomingAttempts.map((att) => {
       const cust = att.sequence.customer;
       const purchase = att.sequence.purchaseRecord;
+      const storeName =
+        att.sequence.shop?.name && !att.sequence.shop.name.includes("Demo")
+          ? att.sequence.shop.name
+          : "Harshu Chasma Ghar";
       const bodyTemplate = att.template?.bodyText || att.messageContent;
       const rendered = renderReminderTemplate(bodyTemplate, {
         customerName: cust.name,
-        purchaseDate: purchase.purchaseDate
-          ? purchase.purchaseDate.toISOString().slice(0, 10)
-          : undefined,
-        specsType: purchase.specsType || undefined,
+        purchaseDate: purchase?.purchaseDate ? formatShopDate(purchase.purchaseDate) : undefined,
+        specsType: purchase?.specsType || undefined,
         stepNumber: att.stepNumber,
+        shopName: storeName,
+        reviewLink: shortVars.reviewLink,
+        instaLink: shortVars.instaLink,
       });
 
       const clickToChatUrl = buildWhatsAppClickToChatUrl(att.recipientPhone, rendered);
@@ -275,6 +374,7 @@ export async function getUpcomingRemindersHandler(req: Request, res: Response, n
         sequenceId: att.sequenceId,
         stepNumber: att.stepNumber,
         scheduledFor: att.scheduledFor,
+        bucket: classifyReminderBucket(att.scheduledFor, today),
         customerId: cust.id,
         customerName: cust.name,
         mobNumber: cust.mobNumber,
@@ -282,7 +382,7 @@ export async function getUpcomingRemindersHandler(req: Request, res: Response, n
         isValidPhone: phoneNorm.isValid,
         phoneError: phoneNorm.error,
         consentStatus: cust.consent?.status || "UNSPECIFIED",
-        purchaseDate: purchase.purchaseDate,
+        purchaseDate: purchase?.purchaseDate ?? null,
         renderedMessage: rendered,
         clickToChatUrl,
       };
@@ -303,6 +403,8 @@ export async function getReminderSequencesHandler(req: Request, res: Response, n
     const shopId = await getShopIdForRequest(req);
     const status = req.query.status as string | undefined;
     const search = req.query.search as string | undefined;
+    const rawLimit = Number(req.query.limit ?? 50);
+    const limit = Number.isInteger(rawLimit) && rawLimit >= 1 ? Math.min(rawLimit, 100) : 50;
 
     const where: any = { shopId };
     if (status) {
@@ -319,17 +421,46 @@ export async function getReminderSequencesHandler(req: Request, res: Response, n
 
     const sequences = await prisma.reminderSequence.findMany({
       where,
-      include: {
+      select: {
+        id: true,
+        status: true,
+        currentStep: true,
+        eligibilityDate: true,
+        cancellationReason: true,
+        createdAt: true,
         customer: {
-          include: { consent: true },
+          select: {
+            id: true,
+            name: true,
+            mobNumber: true,
+            consent: { select: { status: true } },
+          },
         },
-        purchaseRecord: true,
+        purchaseRecord: {
+          select: {
+            id: true,
+            purchaseDate: true,
+            specsType: true,
+          },
+        },
         attempts: {
+          select: {
+            id: true,
+            stepNumber: true,
+            status: true,
+            channel: true,
+            scheduledFor: true,
+            sentAt: true,
+            deliveredAt: true,
+            failureReason: true,
+            messageContent: true,
+            manualConfirmedBy: true,
+          },
           orderBy: { stepNumber: "asc" },
         },
       },
       orderBy: { createdAt: "desc" },
-      take: 100,
+      take: limit,
     });
 
     res.json({ success: true, data: sequences });
@@ -350,7 +481,7 @@ export async function getReminderHistoryHandler(req: Request, res: Response, nex
 
     const where: any = {
       sequence: { shopId },
-      status: status ? status : { in: ["SENT", "DELIVERED", "FAILED", "CANCELLED"] },
+      status: status ? status : { in: ["ACCEPTED", "SENT", "DELIVERED", "FAILED", "CANCELLED"] },
     };
 
     if (search && search.trim()) {
@@ -382,11 +513,19 @@ export async function getReminderHistoryHandler(req: Request, res: Response, nex
       stepNumber: att.stepNumber,
       status: att.status,
       channel: att.channel,
+      mode:
+        att.channel === "META_CLOUD_API_LIVE"
+          ? "META_LIVE"
+          : att.channel === "META_CLOUD_API_TEST"
+            ? "META_TEST"
+            : "MANUAL",
       scheduledFor: att.scheduledFor,
       sentAt: att.sentAt,
       deliveredAt: att.deliveredAt,
       failedAt: att.failedAt,
       failureReason: att.failureReason,
+      metaErrorCode: att.metaErrorCode,
+      nextCheckupDate: att.nextCheckupDate,
       recipientPhone: att.recipientPhone,
       messageContent: att.messageContent,
       manualConfirmedBy: att.manualConfirmedBy,
@@ -395,8 +534,8 @@ export async function getReminderHistoryHandler(req: Request, res: Response, nex
         name: att.sequence.customer.name,
         mobNumber: att.sequence.customer.mobNumber,
       },
-      purchaseDate: att.sequence.purchaseRecord?.purchaseDate,
-      specsType: att.sequence.purchaseRecord?.specsType,
+      purchaseDate: att.sequence.purchaseRecord?.purchaseDate ?? null,
+      specsType: att.sequence.purchaseRecord?.specsType ?? null,
     }));
 
     res.json({ success: true, data: items });
@@ -425,7 +564,7 @@ export async function syncRemindersHandler(req: Request, res: Response, next: Ne
  */
 export async function confirmManualSendHandler(req: Request, res: Response, next: NextFunction) {
   try {
-    const { attemptId, customMessage } = req.body;
+    const { attemptId, customMessage, nextCheckupDate } = req.body;
     if (!attemptId) {
       throw new HttpError("attemptId is required", 400);
     }
@@ -434,6 +573,7 @@ export async function confirmManualSendHandler(req: Request, res: Response, next
       attemptId,
       adminUsername: adminUser,
       customMessage: typeof customMessage === "string" ? customMessage : undefined,
+      nextCheckupDate: typeof nextCheckupDate === "string" ? nextCheckupDate : undefined,
     });
     res.json({ success: true, data: result });
   } catch (err) {
@@ -443,7 +583,7 @@ export async function confirmManualSendHandler(req: Request, res: Response, next
 
 /**
  * POST /api/reminders/send-test
- * Sends via Meta Cloud API in META_TEST mode to approved test recipients only.
+ * Sends via Meta Cloud API in META_TEST (allowlist) or META_LIVE mode.
  */
 export async function sendTestMetaApiHandler(req: Request, res: Response, next: NextFunction) {
   try {
@@ -452,7 +592,7 @@ export async function sendTestMetaApiHandler(req: Request, res: Response, next: 
       throw new HttpError("attemptId is required", 400);
     }
     const adminUser = (req as any).admin?.username || "tester";
-    const result = await sendMetaCloudApiTest({
+    const result = await sendMetaCloudApiReminder({
       attemptId,
       adminUsername: adminUser,
       customMessage: typeof customMessage === "string" ? customMessage : undefined,
@@ -469,14 +609,34 @@ export async function sendTestMetaApiHandler(req: Request, res: Response, next: 
 }
 
 /**
+ * POST /api/reminders/send-test-direct
+ * Sends a direct diagnostic test message to META_WA_TEST_RECIPIENT.
+ */
+export async function sendDirectMetaTestHandler(req: Request, res: Response, next: NextFunction) {
+  try {
+    const { recipientPhone, templateName } = req.body || {};
+    const result = await sendDirectMetaTestReminder(
+      typeof recipientPhone === "string" ? recipientPhone : undefined,
+      typeof templateName === "string" ? templateName : undefined,
+    );
+    res.json({ success: result.success, data: result });
+  } catch (err) {
+    next(err);
+  }
+}
+
+/**
  * POST /api/reminders/sequences/:id/pause
  */
 export async function pauseSequenceHandler(req: Request, res: Response, next: NextFunction) {
   try {
+    const shopId = await getShopIdForRequest(req);
     const id = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
     if (!id) throw new HttpError("ID parameter is required", 400);
+    const existing = await prisma.reminderSequence.findFirst({ where: { id, shopId } });
+    if (!existing) throw new HttpError("Reminder sequence not found", 404);
     const seq = await prisma.reminderSequence.update({
-      where: { id },
+      where: { id: existing.id },
       data: {
         status: "PAUSED",
         pausedAt: new Date(),
@@ -493,10 +653,13 @@ export async function pauseSequenceHandler(req: Request, res: Response, next: Ne
  */
 export async function resumeSequenceHandler(req: Request, res: Response, next: NextFunction) {
   try {
+    const shopId = await getShopIdForRequest(req);
     const id = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
     if (!id) throw new HttpError("ID parameter is required", 400);
+    const existing = await prisma.reminderSequence.findFirst({ where: { id, shopId } });
+    if (!existing) throw new HttpError("Reminder sequence not found", 404);
     const seq = await prisma.reminderSequence.update({
-      where: { id },
+      where: { id: existing.id },
       data: {
         status: "SCHEDULED",
         pausedAt: null,
@@ -513,10 +676,13 @@ export async function resumeSequenceHandler(req: Request, res: Response, next: N
  */
 export async function cancelSequenceHandler(req: Request, res: Response, next: NextFunction) {
   try {
+    const shopId = await getShopIdForRequest(req);
     const id = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
     if (!id) throw new HttpError("ID parameter is required", 400);
+    const existing = await prisma.reminderSequence.findFirst({ where: { id, shopId } });
+    if (!existing) throw new HttpError("Reminder sequence not found", 404);
     const seq = await prisma.reminderSequence.update({
-      where: { id },
+      where: { id: existing.id },
       data: {
         status: "CANCELLED",
         cancelledAt: new Date(),
@@ -524,10 +690,146 @@ export async function cancelSequenceHandler(req: Request, res: Response, next: N
       },
     });
     await prisma.reminderAttempt.updateMany({
-      where: { sequenceId: id, status: "PENDING" },
+      where: { sequenceId: existing.id, status: "PENDING" },
       data: { status: "CANCELLED" },
     });
     res.json({ success: true, data: seq });
+  } catch (err) {
+    next(err);
+  }
+}
+
+/**
+ * POST /api/reminders/sequences/:id/complete
+ * 1-tap "Customer Visited / Complete Sequence" to stop further follow-up reminders.
+ */
+export async function completeSequenceHandler(req: Request, res: Response, next: NextFunction) {
+  try {
+    const shopId = await getShopIdForRequest(req);
+    const id = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
+    if (!id) throw new HttpError("ID parameter is required", 400);
+    const existing = await prisma.reminderSequence.findFirst({ where: { id, shopId } });
+    if (!existing) throw new HttpError("Reminder sequence not found", 404);
+    const seq = await prisma.reminderSequence.update({
+      where: { id: existing.id },
+      data: {
+        status: "COMPLETED",
+        completedAt: new Date(),
+      },
+    });
+    await prisma.reminderAttempt.updateMany({
+      where: { sequenceId: existing.id, status: "PENDING" },
+      data: { status: "CANCELLED" },
+    });
+    res.json({ success: true, data: seq });
+  } catch (err) {
+    next(err);
+  }
+}
+
+/**
+ * GET /api/reminders/short-links
+ */
+export async function getShortLinksHandler(req: Request, res: Response, next: NextFunction) {
+  try {
+    const shopId = await getShopIdForRequest(req);
+    await ensureDefaultShortLinks(shopId);
+    const { baseUrl, isLocalhost } = getPublicAppBaseUrl();
+    const links = await prisma.shortLink.findMany({
+      where: { shopId },
+      orderBy: { createdAt: "asc" },
+    });
+    res.json({
+      success: true,
+      data: {
+        baseUrl,
+        isLocalhost,
+        links: links.map((l) => ({
+          ...l,
+          shortUrl: `${baseUrl}/r/${l.slug}`,
+        })),
+      },
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
+/**
+ * POST /api/reminders/short-links
+ */
+export async function createShortLinkHandler(req: Request, res: Response, next: NextFunction) {
+  try {
+    const shopId = await getShopIdForRequest(req);
+    const { slug: rawSlug, title, targetUrl, isActive } = req.body || {};
+    const slug = sanitizeShortLinkSlug(String(rawSlug || ""));
+    if (!slug) {
+      throw new HttpError("Valid slug (lowercase letters, numbers, hyphens) is required", 400);
+    }
+    const cleanUrl = validateShortLinkTargetUrl(String(targetUrl || ""));
+    const cleanTitle = String(title || slug).trim();
+
+    const created = await prisma.shortLink.create({
+      data: {
+        shopId,
+        slug,
+        title: cleanTitle,
+        targetUrl: cleanUrl,
+        isActive: isActive !== undefined ? Boolean(isActive) : true,
+      },
+    });
+    const { baseUrl } = getPublicAppBaseUrl();
+    res.status(201).json({
+      success: true,
+      data: { ...created, shortUrl: `${baseUrl}/r/${created.slug}` },
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
+/**
+ * PUT /api/reminders/short-links/:id
+ */
+export async function updateShortLinkHandler(req: Request, res: Response, next: NextFunction) {
+  try {
+    const shopId = await getShopIdForRequest(req);
+    const id = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
+    if (!id) throw new HttpError("ID parameter is required", 400);
+
+    const existing = await prisma.shortLink.findFirst({ where: { id, shopId } });
+    if (!existing) {
+      throw new HttpError("Short link not found", 404);
+    }
+
+    const { slug: rawSlug, title, targetUrl, isActive } = req.body || {};
+    const data: { slug?: string; title?: string; targetUrl?: string; isActive?: boolean } = {};
+    if (rawSlug !== undefined) {
+      const cleanSlug = sanitizeShortLinkSlug(String(rawSlug));
+      if (!cleanSlug) {
+        throw new HttpError("Valid slug (lowercase letters, numbers, hyphens) is required", 400);
+      }
+      data.slug = cleanSlug;
+    }
+    if (title !== undefined) {
+      data.title = String(title).trim() || existing.title;
+    }
+    if (targetUrl !== undefined) {
+      data.targetUrl = validateShortLinkTargetUrl(String(targetUrl));
+    }
+    if (isActive !== undefined) {
+      data.isActive = Boolean(isActive);
+    }
+
+    const updated = await prisma.shortLink.update({
+      where: { id },
+      data,
+    });
+    const { baseUrl } = getPublicAppBaseUrl();
+    res.json({
+      success: true,
+      data: { ...updated, shortUrl: `${baseUrl}/r/${updated.slug}` },
+    });
   } catch (err) {
     next(err);
   }
@@ -539,6 +841,7 @@ export async function cancelSequenceHandler(req: Request, res: Response, next: N
  */
 export async function bulkCancelSequencesHandler(req: Request, res: Response, next: NextFunction) {
   try {
+    const shopId = await getShopIdForRequest(req);
     const { sequenceIds } = req.body;
     if (!Array.isArray(sequenceIds) || sequenceIds.length === 0) {
       throw new HttpError("sequenceIds array is required and must not be empty", 400);
@@ -547,6 +850,7 @@ export async function bulkCancelSequencesHandler(req: Request, res: Response, ne
     const cancelledCount = await prisma.reminderSequence.updateMany({
       where: {
         id: { in: sequenceIds },
+        shopId,
         status: { in: ["SCHEDULED", "IN_PROGRESS", "PAUSED"] },
       },
       data: {
@@ -559,6 +863,7 @@ export async function bulkCancelSequencesHandler(req: Request, res: Response, ne
     await prisma.reminderAttempt.updateMany({
       where: {
         sequenceId: { in: sequenceIds },
+        sequence: { shopId },
         status: "PENDING",
       },
       data: {
@@ -591,8 +896,9 @@ export async function rescheduleAttemptHandler(req: Request, res: Response, next
       throw new HttpError("Invalid date provided", 400);
     }
 
-    const attempt = await prisma.reminderAttempt.findUnique({
-      where: { id },
+    const shopId = await getShopIdForRequest(req);
+    const attempt = await prisma.reminderAttempt.findFirst({
+      where: { id, sequence: { shopId } },
       include: { sequence: true },
     });
 
@@ -635,15 +941,18 @@ export async function updateReminderSettingsHandler(
     const shopId = await getShopIdForRequest(req);
     const { mode, optOutKeywords } = req.body;
 
-    if (mode && !["DISABLED", "MANUAL_FREE", "META_TEST"].includes(mode)) {
-      throw new HttpError("Invalid WhatsApp mode. Allowed: DISABLED, MANUAL_FREE, META_TEST", 400);
+    if (mode && !["DISABLED", "MANUAL_FREE", "META_TEST", "META_LIVE"].includes(mode)) {
+      throw new HttpError(
+        "Invalid WhatsApp mode. Allowed: DISABLED, MANUAL_FREE, META_TEST, META_LIVE",
+        400,
+      );
     }
 
     const updated = await prisma.shopReminderSetting.upsert({
       where: { shopId },
       create: {
         shopId,
-        mode: mode || "DISABLED",
+        mode: mode || "MANUAL_FREE",
         optOutKeywords: optOutKeywords || "STOP,UNSUBSCRIBE,CANCEL",
       },
       update: {
@@ -667,12 +976,16 @@ export async function updateReminderTemplateHandler(
   next: NextFunction,
 ) {
   try {
+    const shopId = await getShopIdForRequest(req);
     const id = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
     if (!id) throw new HttpError("ID parameter is required", 400);
     const { title, bodyText, metaTemplateName, isActive } = req.body;
 
+    const existing = await prisma.reminderTemplate.findFirst({ where: { id, shopId } });
+    if (!existing) throw new HttpError("Template not found", 404);
+
     const updated = await prisma.reminderTemplate.update({
-      where: { id },
+      where: { id: existing.id },
       data: {
         ...(title ? { title } : {}),
         ...(bodyText ? { bodyText } : {}),
@@ -697,10 +1010,11 @@ export async function restoreDefaultTemplateHandler(
   next: NextFunction,
 ) {
   try {
+    const shopId = await getShopIdForRequest(req);
     const id = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
     if (!id) throw new HttpError("ID parameter is required", 400);
 
-    const template = await prisma.reminderTemplate.findUnique({ where: { id } });
+    const template = await prisma.reminderTemplate.findFirst({ where: { id, shopId } });
     if (!template) {
       throw new HttpError("Template not found", 404);
     }
@@ -711,7 +1025,7 @@ export async function restoreDefaultTemplateHandler(
     }
 
     const updated = await prisma.reminderTemplate.update({
-      where: { id },
+      where: { id: template.id },
       data: {
         title: defaultTpl.title,
         bodyText: defaultTpl.bodyText,
@@ -734,12 +1048,21 @@ export async function updateCustomerConsentHandler(
   next: NextFunction,
 ) {
   try {
+    const shopId = await getShopIdForRequest(req);
     const { customerId, status, notes } = req.body;
     if (!customerId || !["OPTED_IN", "OPTED_OUT", "UNSPECIFIED"].includes(status)) {
       throw new HttpError(
         "customerId and valid status (OPTED_IN, OPTED_OUT, UNSPECIFIED) are required",
         400,
       );
+    }
+
+    const customer = await prisma.customer.findFirst({
+      where: { id: customerId, shopId, deletedAt: null },
+      select: { id: true },
+    });
+    if (!customer) {
+      throw new HttpError("Customer not found", 404);
     }
 
     const consent = await prisma.customerCommunicationConsent.upsert({
@@ -804,7 +1127,9 @@ export function getMetaWebhookHandler(req: Request, res: Response) {
 export async function postMetaWebhookHandler(req: Request, res: Response, next: NextFunction) {
   try {
     const rawSignature = req.headers["x-hub-signature-256"] as string | undefined;
-    const bodyString = typeof req.body === "string" ? req.body : JSON.stringify(req.body);
+    const rawBody = (req as Request & { rawBody?: string }).rawBody;
+    const bodyString =
+      rawBody ?? (typeof req.body === "string" ? req.body : JSON.stringify(req.body));
 
     if (!verifyMetaSignature(bodyString, rawSignature)) {
       res.status(401).send("Invalid signature");
@@ -846,10 +1171,12 @@ export async function sendEarlyReminderHandler(req: Request, res: Response, next
           orderBy: { createdAt: "desc" },
           take: 1,
           include: {
+            shop: true,
             attempts: {
               where: { status: "PENDING" },
               orderBy: { stepNumber: "asc" },
               take: 1,
+              include: { template: true },
             },
           },
         },
@@ -865,6 +1192,7 @@ export async function sendEarlyReminderHandler(req: Request, res: Response, next
     }
 
     const latestPurchase = customer.records[0];
+    const today = shopToday();
 
     let sequence = customer.reminderSequences[0];
     let pendingAttempt = sequence?.attempts[0];
@@ -875,13 +1203,16 @@ export async function sendEarlyReminderHandler(req: Request, res: Response, next
         data: {
           shopId,
           customerId: customer.id,
-          purchaseRecordId: latestPurchase?.id || "",
+          purchaseRecordId: latestPurchase?.id ?? null,
           status: "IN_PROGRESS",
           currentStep: 1,
-          eligibilityDate: new Date(),
+          eligibilityDate: today,
         },
         include: {
-          attempts: true,
+          shop: true,
+          attempts: {
+            include: { template: true },
+          },
         },
       });
     }
@@ -896,7 +1227,9 @@ export async function sendEarlyReminderHandler(req: Request, res: Response, next
         template?.bodyText || DEFAULT_REMINDER_TEMPLATES[0].bodyText,
         {
           customerName: customer.name,
-          purchaseDate: latestPurchase?.purchaseDate?.toISOString().slice(0, 10),
+          purchaseDate: latestPurchase?.purchaseDate
+            ? formatShopDate(latestPurchase.purchaseDate)
+            : undefined,
           specsType: latestPurchase?.specsType || undefined,
           stepNumber,
         },
@@ -908,24 +1241,38 @@ export async function sendEarlyReminderHandler(req: Request, res: Response, next
           stepNumber,
           templateId: template?.id,
           status: "PENDING",
-          scheduledFor: new Date(), // Due immediately!
+          scheduledFor: today, // Due immediately!
           recipientPhone: customer.mobNumber || "",
           messageContent: message,
         },
+        include: { template: true },
       });
     } else {
       // Make scheduled date today so it appears in Due table
       pendingAttempt = await prisma.reminderAttempt.update({
         where: { id: pendingAttempt.id },
-        data: { scheduledFor: new Date() },
+        data: { scheduledFor: today },
+        include: { template: true },
       });
     }
 
-    const bodyTemplate = pendingAttempt.messageContent;
+    const bodyTemplate =
+      (pendingAttempt as { template?: { bodyText?: string } | null }).template?.bodyText ||
+      pendingAttempt.messageContent;
+    const storeName =
+      sequence.shop?.name && !sequence.shop.name.includes("Demo")
+        ? sequence.shop.name
+        : "Harshu Chasma Ghar";
+    const shortVars = await getShopShortLinkVariables(shopId);
     const rendered = renderReminderTemplate(bodyTemplate, {
       customerName: customer.name,
-      purchaseDate: latestPurchase?.purchaseDate?.toISOString().slice(0, 10),
+      purchaseDate: latestPurchase?.purchaseDate
+        ? formatShopDate(latestPurchase.purchaseDate)
+        : undefined,
       specsType: latestPurchase?.specsType || undefined,
+      shopName: storeName,
+      reviewLink: shortVars.reviewLink,
+      instaLink: shortVars.instaLink,
       stepNumber: pendingAttempt.stepNumber,
     });
 
@@ -1021,10 +1368,15 @@ export async function searchCustomersForReminderHandler(
  */
 export async function scheduledCronHandler(req: Request, res: Response, next: NextFunction) {
   try {
-    const authHeader = req.headers.authorization;
-    const jobSecret = process.env.REMINDER_JOB_SECRET;
+    const authHeader = req.headers.authorization ?? "";
+    const jobSecret = process.env.REMINDER_JOB_SECRET ?? "";
+    const expected = `Bearer ${jobSecret}`;
+    const valid =
+      jobSecret.length >= 16 &&
+      authHeader.length === expected.length &&
+      timingSafeEqual(Buffer.from(authHeader), Buffer.from(expected));
 
-    if (!jobSecret || !authHeader || authHeader !== `Bearer ${jobSecret}`) {
+    if (!valid) {
       res.status(401).json({ success: false, message: "Unauthorized cron execution" });
       return;
     }

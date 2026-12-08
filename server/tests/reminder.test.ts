@@ -6,9 +6,21 @@ import {
   calculateSixMonthEligibility,
   renderReminderTemplate,
   buildWhatsAppClickToChatUrl,
+  classifyReminderBucket,
   DEFAULT_REMINDER_TEMPLATES,
 } from "../src/services/reminderUtils";
-import { getMetaTestAllowedRecipients } from "../src/services/metaWhatsAppTestService";
+import {
+  getMetaTestAllowedRecipients,
+  buildMetaMessagePayload,
+} from "../src/services/metaWhatsAppService";
+import { getMetaWhatsAppConfig } from "../src/config/metaWhatsAppConfig";
+import {
+  sanitizeShortLinkSlug,
+  validateShortLinkTargetUrl,
+  getPublicAppBaseUrl,
+  DEFAULT_SHORT_LINKS,
+} from "../src/services/shortLinkService";
+import { shopToday, shopAddDays } from "../src/utils/date";
 import {
   verifyMetaWebhookHandshake,
   verifyMetaSignature,
@@ -229,4 +241,144 @@ test("Scenario 20: OPTED_OUT status blocks reminder delivery", () => {
   assert.equal(canSend(optedInCustomer), true);
   assert.equal(canSend(unspecifiedCustomer), true);
   assert.equal(canSend(optedOutCustomer), false);
+});
+
+// Scenario 21: IST shopAddDays handles late-night IST sends without drifting to day +4
+test("Scenario 21: shopAddDays schedules +3 IST calendar days at UTC midnight even for late-night IST sends", () => {
+  // 2026-10-24 23:30 IST = 2026-10-24 18:00:00.000Z
+  const lateNightIst = new Date("2026-10-24T18:00:00.000Z");
+  const nextDue = shopAddDays(3, lateNightIst);
+  assert.equal(nextDue.toISOString(), "2026-10-27T00:00:00.000Z");
+});
+
+// Scenario 22: Queue bucket classification (OVERDUE, DUE_TODAY, UPCOMING_7D, UPCOMING_30D, UPCOMING_LATER)
+test("Scenario 22: classifyReminderBucket accurately categorizes due and upcoming reminders", () => {
+  const today = shopToday(new Date("2026-10-24T06:00:00.000Z"));
+  assert.equal(classifyReminderBucket(new Date("2026-10-23T00:00:00.000Z"), today), "OVERDUE");
+  assert.equal(classifyReminderBucket(new Date("2026-10-24T00:00:00.000Z"), today), "DUE_TODAY");
+  assert.equal(classifyReminderBucket(new Date("2026-10-31T00:00:00.000Z"), today), "UPCOMING_7D");
+  assert.equal(classifyReminderBucket(new Date("2026-11-15T00:00:00.000Z"), today), "UPCOMING_30D");
+  assert.equal(
+    classifyReminderBucket(new Date("2026-12-10T00:00:00.000Z"), today),
+    "UPCOMING_LATER",
+  );
+});
+
+// Scenario 23: META_WA_* config reads new env vars with v26.0 default
+test("Scenario 23: getMetaWhatsAppConfig supports META_WA_* vars and defaults API version to v26.0", () => {
+  const prevToken = process.env.META_WA_ACCESS_TOKEN;
+  const prevPhoneId = process.env.META_WA_PHONE_NUMBER_ID;
+  const prevVersion = process.env.META_WA_API_VERSION;
+  const prevRecipient = process.env.META_WA_TEST_RECIPIENT;
+  try {
+    process.env.META_WA_ACCESS_TOKEN = "test_tok";
+    process.env.META_WA_PHONE_NUMBER_ID = "123456";
+    delete process.env.META_WA_API_VERSION;
+    process.env.META_WA_TEST_RECIPIENT = "9876543210";
+
+    const cfg = getMetaWhatsAppConfig();
+    assert.equal(cfg.isConfigured, true);
+    assert.equal(cfg.apiVersion, "v26.0");
+    assert.deepEqual(cfg.testRecipients, ["919876543210"]);
+  } finally {
+    process.env.META_WA_ACCESS_TOKEN = prevToken;
+    process.env.META_WA_PHONE_NUMBER_ID = prevPhoneId;
+    process.env.META_WA_API_VERSION = prevVersion;
+    process.env.META_WA_TEST_RECIPIENT = prevRecipient;
+  }
+});
+
+// Scenario 24: Conditional template body parameters avoid Meta Error 132000 on 0-param templates
+test("Scenario 24: buildMetaMessagePayload omits components for hello_world and includes them for variable templates", () => {
+  const helloPayload = buildMetaMessagePayload({
+    recipientPhone: "919876543210",
+    messageBody: "ignored",
+    templateName: "hello_world",
+    templateBodyText: null,
+  });
+  assert.equal(helloPayload.type, "template");
+  assert.equal("components" in (helloPayload as any).template, false);
+
+  const varPayload = buildMetaMessagePayload({
+    recipientPhone: "919876543210",
+    messageBody: "ignored",
+    templateName: "eye_checkup_reminder",
+    templateBodyText: "Hello {{customerName}} from {{purchaseDate}} at {{shopName}}",
+    customerName: "Ramesh",
+    purchaseDate: "2026-04-15",
+    storeName: "Harshu Chasma Ghar",
+  });
+  assert.equal((varPayload as any).template.components[0].parameters.length, 3);
+});
+
+// Scenario 25: Exact 1:1 preservation of template newlines, blank lines, spaces, and *bold* markers
+test("Scenario 25: renderReminderTemplate and wa.me URL preserve exact multi-line spacing and WhatsApp bold formatting", () => {
+  const exactTemplate = [
+    "*Harshu Chasma Ghar* — Eye Checkup",
+    "",
+    "Hello *{{customerName}}*,",
+    "  Last Visit: *{{purchaseDate}}* ({{specsType}})",
+    "",
+    "Please visit us this week!",
+  ].join("\n");
+
+  const rendered = renderReminderTemplate(exactTemplate, {
+    customerName: "Ramesh Kumar",
+    purchaseDate: "2026-04-15",
+    specsType: "Progressive Eyeglasses",
+  });
+
+  const expected = [
+    "*Harshu Chasma Ghar* — Eye Checkup",
+    "",
+    "Hello *Ramesh Kumar*,",
+    "  Last Visit: *2026-04-15* (Progressive Eyeglasses)",
+    "",
+    "Please visit us this week!",
+  ].join("\n");
+
+  assert.equal(rendered, expected);
+  const waUrl = buildWhatsAppClickToChatUrl("9876543210", rendered);
+  assert.ok(waUrl.startsWith("https://wa.me/919876543210?text="));
+  const decoded = decodeURIComponent(waUrl.split("?text=")[1]);
+  assert.equal(decoded, expected);
+});
+
+// Scenario 26: Short-link slug sanitization and target URL hash preservation (#ebo=1)
+test("Scenario 26: sanitizeShortLinkSlug and validateShortLinkTargetUrl preserve #ebo=1 and reject unsafe schemes", () => {
+  assert.equal(sanitizeShortLinkSlug("  My_Review Link!! 2026 "), "my-review-link-2026");
+  assert.equal(sanitizeShortLinkSlug("review"), "review");
+
+  const defaultReview = DEFAULT_SHORT_LINKS.find((l) => l.slug === "review");
+  assert.ok(defaultReview);
+  const validated = validateShortLinkTargetUrl(defaultReview.targetUrl);
+  assert.ok(validated.endsWith("#ebo=1"));
+
+  assert.throws(() => validateShortLinkTargetUrl("javascript:alert(1)"));
+});
+
+// Scenario 27: PUBLIC_APP_URL localhost detection and template {{reviewLink}} / {{instaLink}} rendering
+test("Scenario 27: getPublicAppBaseUrl flags localhost and renderReminderTemplate substitutes short links", () => {
+  const prevPublic = process.env.PUBLIC_APP_URL;
+  try {
+    delete process.env.PUBLIC_APP_URL;
+    assert.equal(getPublicAppBaseUrl().isLocalhost, true);
+
+    process.env.PUBLIC_APP_URL = "https://crm.harshuchasmaghar.in/";
+    const live = getPublicAppBaseUrl();
+    assert.equal(live.isLocalhost, false);
+    assert.equal(live.baseUrl, "https://crm.harshuchasmaghar.in");
+
+    const rendered = renderReminderTemplate("Review us: {{reviewLink}}\nFollow us: {{instaLink}}", {
+      reviewLink: `${live.baseUrl}/r/review`,
+      instaLink: `${live.baseUrl}/r/insta`,
+    });
+    assert.equal(
+      rendered,
+      "Review us: https://crm.harshuchasmaghar.in/r/review\nFollow us: https://crm.harshuchasmaghar.in/r/insta",
+    );
+  } finally {
+    if (prevPublic === undefined) delete process.env.PUBLIC_APP_URL;
+    else process.env.PUBLIC_APP_URL = prevPublic;
+  }
 });

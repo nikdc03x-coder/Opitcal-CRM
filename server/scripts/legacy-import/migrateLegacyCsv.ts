@@ -97,9 +97,7 @@ async function processBatch(shopId: string, batch: CustomerGroup[]) {
         select: { id: true, legacyMongoId: true, prescriptionId: true },
       });
       const existingRecordByLegacyId = new Map(
-        existingRecords
-          .filter((r) => r.legacyMongoId !== null)
-          .map((r) => [r.legacyMongoId!, r]),
+        existingRecords.filter((r) => r.legacyMongoId !== null).map((r) => [r.legacyMongoId!, r]),
       );
 
       // 3. Prepare bulk Prescriptions & CustomerRecords for missing visits
@@ -218,15 +216,16 @@ async function main() {
       .filter((id): id is string => id !== null),
   );
 
-  const customersToCreate = groups.filter((g) => !existingCustomerIds.has(g.primaryLegacyId)).length;
+  const customersToCreate = groups.filter(
+    (g) => !existingCustomerIds.has(g.primaryLegacyId),
+  ).length;
   const recordsToCreate = groups.reduce(
     (sum, g) => sum + g.visits.filter((v) => !existingRecordIds.has(v.legacyId)).length,
     0,
   );
   const prescriptionsToCreate = groups.reduce(
     (sum, g) =>
-      sum +
-      g.visits.filter((v) => v.hasPrescription && !existingRecordIds.has(v.legacyId)).length,
+      sum + g.visits.filter((v) => v.hasPrescription && !existingRecordIds.has(v.legacyId)).length,
     0,
   );
 
@@ -290,10 +289,7 @@ async function main() {
   }
 
   const elapsedSec = ((performance.now() - startedAt) / 1000).toFixed(2);
-  console.log(
-    "\nMIGRATION COMPLETE:",
-    JSON.stringify({ elapsedSec, ...totals }, null, 2),
-  );
+  console.log("\nMIGRATION COMPLETE:", JSON.stringify({ elapsedSec, ...totals }, null, 2));
 }
 
 main()

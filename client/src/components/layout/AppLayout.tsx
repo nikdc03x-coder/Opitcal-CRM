@@ -5,7 +5,6 @@ import {
   Alert,
   BottomNavigation,
   BottomNavigationAction,
-  Button,
   Box,
   Divider,
   Drawer,
@@ -29,24 +28,25 @@ import MenuIcon from "@mui/icons-material/Menu";
 import ChevronLeftOutlined from "@mui/icons-material/ChevronLeftOutlined";
 import ChevronRightOutlined from "@mui/icons-material/ChevronRightOutlined";
 import CloseOutlined from "@mui/icons-material/CloseOutlined";
-import StorefrontOutlined from "@mui/icons-material/StorefrontOutlined";
 import Inventory2Outlined from "@mui/icons-material/Inventory2Outlined";
+import brandLogo from "../../assets/ho-crm-logo.png";
 import DeleteOutline from "@mui/icons-material/DeleteOutlined";
 
 // Icons for order tracking and business analytics.
 import LocalShippingOutlined from "@mui/icons-material/LocalShippingOutlined";
 import AnalyticsOutlined from "@mui/icons-material/AnalyticsOutlined";
 import WhatsAppIcon from "@mui/icons-material/WhatsApp";
-import LogoutOutlined from "@mui/icons-material/LogoutOutlined";
 import SettingsOutlined from "@mui/icons-material/SettingsOutlined";
 import DarkModeOutlined from "@mui/icons-material/DarkModeOutlined";
 import LightModeOutlined from "@mui/icons-material/LightModeOutlined";
 import { useColorMode } from "../../theme/colorMode";
 import { logoutAdmin } from "../../services/authApi";
+import type { AdminOutletContext } from "../../app/RequireAdmin";
 import NetworkStatusBanner from "./NetworkStatusBanner";
 import PwaInstallBanner from "./PwaInstallBanner";
+import UserSessionBadge from "./UserSessionBadge";
 
-import { NavLink, Outlet, useLocation, useNavigate } from "react-router";
+import { NavLink, Outlet, useLocation, useNavigate, useOutletContext } from "react-router";
 
 const drawerWidth = 250;
 
@@ -131,6 +131,8 @@ function getPageTitle(path: string): string {
 }
 
 export default function AppLayout() {
+  const outletContext = useOutletContext<AdminOutletContext | undefined>();
+  const admin = outletContext?.admin ?? null;
   const navigate = useNavigate();
   const [signingOut, setSigningOut] = useState(false);
   const [authError, setAuthError] = useState("");
@@ -172,7 +174,18 @@ export default function AppLayout() {
     >
       {/* CRM logo and name */}
       <Toolbar sx={{ gap: 1.5, px: { xs: 2 }, justifyContent: compact ? "center" : "flex-start" }}>
-        <StorefrontOutlined color="primary" />
+        <Box
+          component="img"
+          src={brandLogo}
+          alt="Harshu Opticals CRM"
+          sx={{
+            width: 32,
+            height: 32,
+            borderRadius: 1.5,
+            objectFit: "contain",
+            flexShrink: 0,
+          }}
+        />
 
         {!compact && (
           <Typography variant="h6" sx={{ fontWeight: 700, flex: 1 }}>
@@ -400,20 +413,11 @@ export default function AppLayout() {
               </IconButton>
             </Tooltip>
 
-            <Button
-              startIcon={<LogoutOutlined />}
-              disabled={signingOut}
-              onClick={() => void signOut()}
-              sx={{
-                flexShrink: 0,
-                minWidth: 0,
-                minHeight: 44,
-                px: { xs: 1, sm: 2 },
-                fontSize: { xs: "0.75rem", sm: "0.875rem" },
-              }}
-            >
-              {signingOut ? "Signing out..." : "Sign out"}
-            </Button>
+            <UserSessionBadge
+              admin={admin}
+              signingOut={signingOut}
+              onSignOut={() => void signOut()}
+            />
           </Toolbar>
         </AppBar>
 
@@ -445,7 +449,7 @@ export default function AppLayout() {
               {authError}
             </Alert>
           )}
-          <Outlet />
+          <Outlet context={{ admin } satisfies AdminOutletContext} />
         </Box>
 
         {/* Thumb-friendly Mobile Bottom Navigation Bar */}
@@ -492,10 +496,26 @@ export default function AppLayout() {
                 },
               }}
             >
-              <BottomNavigationAction label="Home" value="/dashboard" icon={<DashboardOutlined />} />
-              <BottomNavigationAction label="Customers" value="/customers" icon={<PeopleOutlined />} />
-              <BottomNavigationAction label="Add" value="/customers/new" icon={<PersonAddAltOutlined />} />
-              <BottomNavigationAction label="Analytics" value="/analytics" icon={<AnalyticsOutlined />} />
+              <BottomNavigationAction
+                label="Home"
+                value="/dashboard"
+                icon={<DashboardOutlined />}
+              />
+              <BottomNavigationAction
+                label="Customers"
+                value="/customers"
+                icon={<PeopleOutlined />}
+              />
+              <BottomNavigationAction
+                label="Add"
+                value="/customers/new"
+                icon={<PersonAddAltOutlined />}
+              />
+              <BottomNavigationAction
+                label="Analytics"
+                value="/analytics"
+                icon={<AnalyticsOutlined />}
+              />
               <BottomNavigationAction label="More" value="more" icon={<MenuIcon />} />
             </BottomNavigation>
           </Paper>

@@ -1,14 +1,20 @@
 import { useEffect, useState } from "react";
 import { Navigate, Outlet, useLocation } from "react-router";
 import { Alert, Box, Button, CircularProgress, Stack } from "@mui/material";
+import type { Admin } from "../models/auth";
 import { getCurrentAdmin } from "../services/authApi";
 import { SESSION_EXPIRED_EVENT } from "../services/http";
+
+export type AdminOutletContext = {
+  admin: Admin | null;
+};
 
 // Check the Admin session before showing private CRM pages.
 export default function RequireAdmin({ guestOnly = false }: { guestOnly?: boolean }) {
   const location = useLocation();
 
   const [status, setStatus] = useState<"loading" | "allowed" | "denied" | "error">("loading");
+  const [admin, setAdmin] = useState<Admin | null>(null);
 
   const [retry, setRetry] = useState(0);
 
@@ -17,13 +23,17 @@ export default function RequireAdmin({ guestOnly = false }: { guestOnly?: boolea
     let expired = false;
     const sessionExpired = () => {
       expired = true;
+      setAdmin(null);
       setStatus("denied");
     };
     window.addEventListener(SESSION_EXPIRED_EVENT, sessionExpired);
 
     getCurrentAdmin()
-      .then((admin) => {
-        if (active && !expired) setStatus(admin ? "allowed" : "denied");
+      .then((current) => {
+        if (active && !expired) {
+          setAdmin(current);
+          setStatus(current ? "allowed" : "denied");
+        }
       })
       .catch(() => {
         if (!active || expired) return;
@@ -85,5 +95,5 @@ export default function RequireAdmin({ guestOnly = false }: { guestOnly?: boolea
     );
   }
 
-  return <Outlet />;
+  return <Outlet context={{ admin } satisfies AdminOutletContext} />;
 }

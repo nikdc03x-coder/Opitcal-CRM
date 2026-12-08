@@ -1,10 +1,7 @@
 import { useEffect, useState } from "react";
-import { Alert, Button, Collapse, IconButton, Snackbar, Stack } from "@mui/material";
+import { Alert, Button, Collapse, IconButton, Stack } from "@mui/material";
 import GetAppOutlined from "@mui/icons-material/GetAppOutlined";
 import CloseOutlined from "@mui/icons-material/CloseOutlined";
-import SystemUpdateAltOutlined from "@mui/icons-material/SystemUpdateAltOutlined";
-
-export const PWA_UPDATE_EVENT = "pwa:update-available";
 
 interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
@@ -47,7 +44,6 @@ export default function PwaInstallBanner() {
     () => !isStandalone() && isIosSafari() && !wasRecentlyDismissed(),
   );
   const [dismissed, setDismissed] = useState(wasRecentlyDismissed);
-  const [updateWaiting, setUpdateWaiting] = useState<ServiceWorker | null>(null);
 
   useEffect(() => {
     const onBeforeInstall = (event: Event) => {
@@ -62,20 +58,11 @@ export default function PwaInstallBanner() {
       setShowIosGuide(false);
     };
 
-    const onSwUpdate = (event: Event) => {
-      const detail = (event as CustomEvent<{ waiting?: ServiceWorker }>).detail;
-      if (detail?.waiting) {
-        setUpdateWaiting(detail.waiting);
-      }
-    };
-
     window.addEventListener("beforeinstallprompt", onBeforeInstall);
     window.addEventListener("appinstalled", onAppInstalled);
-    window.addEventListener(PWA_UPDATE_EVENT, onSwUpdate);
     return () => {
       window.removeEventListener("beforeinstallprompt", onBeforeInstall);
       window.removeEventListener("appinstalled", onAppInstalled);
-      window.removeEventListener(PWA_UPDATE_EVENT, onSwUpdate);
     };
   }, []);
 
@@ -101,59 +88,32 @@ export default function PwaInstallBanner() {
     }
   };
 
-  const applyUpdate = () => {
-    if (!updateWaiting) return;
-    updateWaiting.postMessage({ type: "SKIP_WAITING" });
-    setUpdateWaiting(null);
-    window.location.reload();
-  };
-
   const showAndroidPrompt = !dismissed && deferredPrompt !== null;
   const showIosPrompt = !dismissed && !deferredPrompt && showIosGuide;
 
   return (
-    <>
-      <Collapse in={showAndroidPrompt || showIosPrompt}>
-        <Alert
-          severity="info"
-          icon={<GetAppOutlined fontSize="small" />}
-          sx={{ borderRadius: 0, py: 0.5, alignItems: "center" }}
-          action={
-            <Stack direction="row" spacing={0.5} sx={{ alignItems: "center" }}>
-              {showAndroidPrompt && (
-                <Button size="small" variant="contained" onClick={() => void handleInstall()}>
-                  Install
-                </Button>
-              )}
-              <IconButton size="small" aria-label="Dismiss install banner" onClick={dismiss}>
-                <CloseOutlined fontSize="small" />
-              </IconButton>
-            </Stack>
-          }
-        >
-          {showAndroidPrompt
-            ? "Install Harshu Opticals CRM on your home screen for full-screen mobile access."
-            : "Install on iPhone: tap the Safari Share icon, then choose “Add to Home Screen”."}
-        </Alert>
-      </Collapse>
-
-      <Snackbar
-        open={updateWaiting !== null}
-        anchorOrigin={{ vertical: "bottom", horizontal: "center" }}
+    <Collapse in={showAndroidPrompt || showIosPrompt}>
+      <Alert
+        severity="info"
+        icon={<GetAppOutlined fontSize="small" />}
+        sx={{ borderRadius: 0, py: 0.5, alignItems: "center" }}
+        action={
+          <Stack direction="row" spacing={0.5} sx={{ alignItems: "center" }}>
+            {showAndroidPrompt && (
+              <Button size="small" variant="contained" onClick={() => void handleInstall()}>
+                Install
+              </Button>
+            )}
+            <IconButton size="small" aria-label="Dismiss install banner" onClick={dismiss}>
+              <CloseOutlined fontSize="small" />
+            </IconButton>
+          </Stack>
+        }
       >
-        <Alert
-          severity="info"
-          variant="filled"
-          icon={<SystemUpdateAltOutlined fontSize="small" />}
-          action={
-            <Button color="inherit" size="small" onClick={applyUpdate} sx={{ fontWeight: 700 }}>
-              Reload
-            </Button>
-          }
-        >
-          A new version of Optical CRM is ready.
-        </Alert>
-      </Snackbar>
-    </>
+        {showAndroidPrompt
+          ? "Install Harshu Opticals CRM on your home screen for full-screen mobile access."
+          : "Install on iPhone: tap the Safari Share icon, then choose “Add to Home Screen”."}
+      </Alert>
+    </Collapse>
   );
 }

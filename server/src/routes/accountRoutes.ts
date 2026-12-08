@@ -43,7 +43,12 @@ const limiter = () =>
 const publicRouter = Router();
 publicRouter.use(requireTrustedOrigin);
 publicRouter.post("/forgot-password", limiter(), async (req, res) => {
-  const { email } = parse(z.object({ email: emailSchema }), req);
+  const { email } = parse(
+    z.object({
+      email: z.string().trim().min(2, "Enter your email or username.").max(254),
+    }),
+    req,
+  );
   // Equalize normal known/unknown response timing; provider failures remain private.
   const started = Date.now();
   await requestPasswordReset(email);
@@ -58,7 +63,7 @@ publicRouter.post("/reset-password/verify", limiter(), async (req, res) => {
 publicRouter.post("/reset-password", limiter(), async (req, res) => {
   const { token, newPassword } = parse(resetPasswordSchema, req);
   await completePasswordReset(token, newPassword);
-  clearSessionCookies(res);
+  clearSessionCookies(res, req);
   res.json({
     success: true,
     message: "Password reset successfully. Sign in with your new password.",
@@ -82,7 +87,7 @@ router.patch("/me", limiter(), async (req, res) => {
 router.post("/me/password", limiter(), async (req, res) => {
   const { currentPassword, newPassword } = parse(changePasswordSchema, req);
   await changePassword(res.locals.account.id, currentPassword, newPassword);
-  clearSessionCookies(res);
+  clearSessionCookies(res, req);
   res.json({ success: true, message: "Password changed. Sign in again on all devices." });
 });
 router.use("/users", requireAccountAdmin);
@@ -115,7 +120,14 @@ function userId(value: unknown) {
   return id;
 }
 router.patch("/users/:id", limiter(), async (req, res) => {
-  const user = await saveUser(res.locals.account.id, parse(userSchema, req), userId(req.params.id));
+  const input = parse(userSchema, req);
+  if (isStrictWhitelistEnforced() && !isWhitelistedEmail(input.email)) {
+    throw new HttpError(
+      "Access Denied: Only the 3 authorized CRM Gmail accounts are permitted.",
+      403,
+    );
+  }
+  const user = await saveUser(res.locals.account.id, input, userId(req.params.id));
   res.json({ success: true, user, message: "User updated." });
 });
 router.post("/users/:id/reset-password", limiter(), async (req, res) => {

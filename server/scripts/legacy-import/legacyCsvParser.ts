@@ -325,8 +325,7 @@ export function loadAndGroupLegacyCsv(csvPath: string): {
 
     const specsParsed = parseProductText(raw.specsType);
     const lensParsed = parseProductText(raw.lensType);
-    const convertedCount =
-      (specsParsed.convertedNull ? 1 : 0) + (lensParsed.convertedNull ? 1 : 0);
+    const convertedCount = (specsParsed.convertedNull ? 1 : 0) + (lensParsed.convertedNull ? 1 : 0);
     literalNullStringsConverted += convertedCount;
 
     const mrpTrimmed = raw.mrp.trim();
@@ -420,7 +419,8 @@ export function loadAndGroupLegacyCsv(csvPath: string): {
       groupVisits[0].updatedAt,
     );
 
-    const primaryGender = primary.gender ?? groupVisits.find((v) => v.gender !== null)?.gender ?? null;
+    const primaryGender =
+      primary.gender ?? groupVisits.find((v) => v.gender !== null)?.gender ?? null;
 
     // Preserve all distinct references, payment notes, and any conflicting genders across merged visits.
     const noteParts: string[] = [];

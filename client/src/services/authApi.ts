@@ -85,19 +85,11 @@ export function loginWithGoogle(credential: string) {
   });
 }
 
-// Fallback login: verify credentials (triggers 2FA OTP under strict whitelist).
+// Secondary login: verify authorized username/email + password.
 export function loginAdmin(username: string, password: string) {
   return authRequest("/login", {
     method: "POST",
     body: JSON.stringify({ username, password }),
-  });
-}
-
-// Complete fallback login with 6-digit email OTP.
-export function verifyTwoFactorLogin(challengeId: string, code: string) {
-  return authRequest("/login/verify-2fa", {
-    method: "POST",
-    body: JSON.stringify({ challengeId, code }),
   });
 }
 

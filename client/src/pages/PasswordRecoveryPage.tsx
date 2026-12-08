@@ -81,8 +81,8 @@ export default function PasswordRecoveryPage({ reset = false }: { reset?: boolea
             </Typography>
             <Typography color="text.secondary">
               {reset
-                ? "Choose a password with at least 12 characters. Reset links expire after 30 minutes."
-                : "Enter your account email and we’ll send instructions to reset your password."}
+                ? "Choose a password with at least 12 characters. Reset links expire after 15 minutes."
+                : "Enter your authorized username or email and we’ll send instructions to reset your password."}
             </Typography>
             {checking && <CircularProgress size={24} aria-label="Verifying reset link" />}
             {error && <Alert severity="error">{error}</Alert>}
@@ -114,9 +114,9 @@ export default function PasswordRecoveryPage({ reset = false }: { reset?: boolea
                     </>
                   ) : (
                     <TextField
-                      label="Email address"
-                      type="email"
-                      autoComplete="email"
+                      label="Username or Email"
+                      type="text"
+                      autoComplete="username"
                       required
                       value={email}
                       onChange={(e) => setEmail(e.target.value)}

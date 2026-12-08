@@ -44,15 +44,20 @@ import { Controller, useForm, useWatch, type Control, type FieldErrors } from "r
 
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
-import { useNavigate } from "react-router";
+import { Link, useNavigate } from "react-router";
 
-import { createCustomer } from "../services/customerApi";
+import {
+  checkCustomerIdentityMatch,
+  createCustomer,
+  type CustomerIdentityMatchResult,
+} from "../services/customerApi";
 import { type CustomerPayload } from "../models/customer";
 import { CUSTOMER_AGE_ERROR, parseCustomerAge } from "../utils/customerAge";
 
 import { getFrames, getLenses } from "../services/catalogApi";
 import { type FrameProduct, type LensProduct } from "../models/catalog";
 import ProductAutocomplete from "../components/customers/ProductAutocomplete";
+import SmartLensSelector from "../components/customers/SmartLensSelector";
 import OpticalPrescriptionFields, {
   PrescriptionMeasurementInput,
 } from "../components/customers/OpticalPrescriptionFields";
@@ -63,23 +68,15 @@ import {
   validDate,
   validMoney,
   frameLabel,
-  lensLabel,
   frameSearchText,
-  lensSearchText,
   type EyeFieldName,
 } from "../utils/opticalForm";
+import { todayInIndia } from "../utils/dates";
 
 // 2. DATE, PRICE AND PRODUCT HELPERS
 
-// Use the shop computer's local calendar date.
 function todayLocalDate() {
-  const now = new Date();
-
-  const year = now.getFullYear();
-  const month = String(now.getMonth() + 1).padStart(2, "0");
-  const day = String(now.getDate()).padStart(2, "0");
-
-  return `${year}-${month}-${day}`;
+  return todayInIndia();
 }
 
 function money(value: number) {
@@ -286,6 +283,7 @@ export default function AddCustomerPage() {
 
   const [frames, setFrames] = useState<FrameProduct[]>([]);
   const [lenses, setLenses] = useState<LensProduct[]>([]);
+  const [identityMatch, setIdentityMatch] = useState<CustomerIdentityMatchResult | null>(null);
 
   const {
     control,
@@ -301,6 +299,11 @@ export default function AddCustomerPage() {
     shouldFocusError: true,
   });
 
+  const [watchedName, watchedPhone] = useWatch({
+    control,
+    name: ["name", "mobNumber"],
+  });
+
   // Watch fields needed for catalog and price previews.
   const [frameCatalogId, lensCatalogId, specsType, lensType] = useWatch({
     control,
@@ -311,6 +314,79 @@ export default function AddCustomerPage() {
     control,
     name: ["pricingMode", "frameRate", "lensRate", "mrp"],
   });
+
+  const [
+    re_dist_sph,
+    re_dist_cyl,
+    re_near_sph,
+    re_near_cyl,
+    le_dist_sph,
+    le_dist_cyl,
+    le_near_sph,
+    le_near_cyl,
+  ] = useWatch({
+    control,
+    name: [
+      "re_dist_sph",
+      "re_dist_cyl",
+      "re_near_sph",
+      "re_near_cyl",
+      "le_dist_sph",
+      "le_dist_cyl",
+      "le_near_sph",
+      "le_near_cyl",
+    ],
+  });
+
+  const liveRxDraft = {
+    re_dist_sph,
+    re_dist_cyl,
+    re_near_sph,
+    re_near_cyl,
+    le_dist_sph,
+    le_dist_cyl,
+    le_near_sph,
+    le_near_cyl,
+  };
+
+  useEffect(() => {
+    const trimmedName = watchedName.trim();
+    const digits = watchedPhone.replace(/\D/g, "");
+    const corePhone =
+      digits.length === 12 && digits.startsWith("91")
+        ? digits.slice(2)
+        : digits.length === 11 && digits.startsWith("0")
+          ? digits.slice(1)
+          : digits;
+
+    if (!trimmedName || !/^[6-9]\d{9}$/.test(corePhone)) {
+      setIdentityMatch(null);
+      return;
+    }
+
+    const controller = new AbortController();
+    const timer = window.setTimeout(async () => {
+      try {
+        const result = await checkCustomerIdentityMatch(
+          trimmedName,
+          corePhone,
+          controller.signal,
+        );
+        if (!controller.signal.aborted) {
+          setIdentityMatch(result);
+        }
+      } catch {
+        if (!controller.signal.aborted) {
+          setIdentityMatch(null);
+        }
+      }
+    }, 300);
+
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [watchedName, watchedPhone]);
 
   useEffect(() => {
     let active = true;
@@ -457,7 +533,7 @@ export default function AddCustomerPage() {
 
       navigate(`/customers/${customer.id}`, {
         replace: true,
-        state: { saved: true },
+        state: { saved: true, merged: customer.merged },
       });
     } catch (err) {
       setSaveError(err instanceof Error ? err.message : "Unable to save customer.");
@@ -722,6 +798,39 @@ export default function AddCustomerPage() {
                     />
                   </Grid>
                 </Grid>
+
+                {identityMatch?.samePerson && (
+                  <Alert
+                    severity="info"
+                    sx={{ mt: 2, borderRadius: 2 }}
+                    action={
+                      <Button
+                        component={Link}
+                        to={`/customers/${identityMatch.samePerson.id}`}
+                        size="small"
+                        color="inherit"
+                      >
+                        View Profile
+                      </Button>
+                    }
+                  >
+                    Existing profile found for <strong>{identityMatch.samePerson.name}</strong> —
+                    saving will update their personal info and add this visit to their single
+                    profile.
+                  </Alert>
+                )}
+
+                {!identityMatch?.samePerson &&
+                  identityMatch &&
+                  identityMatch.familyMatches.length > 0 && (
+                    <Alert severity="info" variant="outlined" sx={{ mt: 2, borderRadius: 2 }}>
+                      Family member profile — shares phone with{" "}
+                      <strong>
+                        {identityMatch.familyMatches.map((m) => m.name).join(", ")}
+                      </strong>
+                      , will be saved as a separate person.
+                    </Alert>
+                  )}
               </CardContent>
             </Card>
           </>
@@ -856,19 +965,18 @@ export default function AddCustomerPage() {
 
                   {/* LENS CATALOG DROPDOWN */}
 
-                  <Grid size={{ xs: 12, md: 6 }}>
+                  <Grid size={{ xs: 12 }}>
                     <Controller
                       name="lensType"
                       control={control}
                       render={({ field }) => (
-                        <ProductAutocomplete
-                          options={lenses}
+                        <SmartLensSelector
+                          lenses={lenses}
+                          rx={liveRxDraft}
                           text={field.value}
                           catalogId={lensCatalogId}
                           label="Lens Type"
                           placeholder="Search or type lens"
-                          productLabel={lensLabel}
-                          searchText={lensSearchText}
                           disabled={isSubmitting}
                           loading={catalogLoading}
                           onBlur={field.onBlur}

@@ -1,0 +1,35 @@
+# Never copy local secrets or environment files into container images.
+.env
+.env.*
+**/.env
+**/.env.*
+!server/.env.example
+
+# Dependencies & build artifacts
+node_modules/
+**/node_modules/
+client/dist/
+server/dist/
+server/src/generated/
+coverage/
+artifacts/
+
+# Git, logs, dumps, editor state, and local tests
+.git/
+.gitignore
+*.log
+logs/
+*.dump
+*.sql
+*.csv
+*.bak
+*.zip
+*.local
+.DS_Store
+.vscode/
+.idea/
+client/test-results/
+client/playwright-report/
+server/.agents/
+server/.claude/
+server/.windsurf/

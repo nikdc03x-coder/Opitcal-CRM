@@ -38,6 +38,7 @@ import { sortPurchases, sortPrescriptions } from "../utils/customerHistory";
 import OpticalPrescriptionFields, {
   PrescriptionMeasurementInput,
 } from "../components/customers/OpticalPrescriptionFields";
+import SmartLensSelector from "../components/customers/SmartLensSelector";
 import { type FrameProduct, type LensProduct } from "../models/catalog";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 import {
@@ -59,12 +60,6 @@ import {
 const frameFilter = createFilterOptions<FrameProduct>({
   stringify: (frame) =>
     [frame.brand, frame.model, frame.frameCode, frame.frameStyle].filter(Boolean).join(" "),
-});
-const lensFilter = createFilterOptions<LensProduct>({
-  stringify: (lens) =>
-    [lens.company, lens.lensName, lens.visionType, lens.coating, lens.lensCode]
-      .filter(Boolean)
-      .join(" "),
 });
 
 type PersonalForm = {
@@ -333,22 +328,6 @@ export default function EditCustomerPage() {
         ...previous,
         specsType: `${product.brand} - ${product.model}`,
         frameCatalogId: product.id,
-      };
-    });
-  }
-
-  function selectLens(product: LensProduct | string | null) {
-    setPurchase((previous) => {
-      if (!previous) return previous;
-      if (!product || typeof product === "string") {
-        return { ...previous, lensType: product ?? "", lensCatalogId: null };
-      }
-      return {
-        ...previous,
-        lensType: [product.company, product.lensName, product.visionType, product.coating]
-          .filter(Boolean)
-          .join(" - "),
-        lensCatalogId: product.id,
       };
     });
   }
@@ -768,7 +747,8 @@ export default function EditCustomerPage() {
                   <>
                     <OpticalPrescriptionFields
                       renderField={(name, measure, options, label) => {
-                        const prefix = name.slice(0, 7) as "re_dist" | "re_near" | "le_dist" | "le_near";
+                        const prefix = name.slice(0, 7) as
+                          "re_dist" | "re_near" | "le_dist" | "le_near";
                         return (
                           <PrescriptionMeasurementInput
                             key={name}
@@ -938,55 +918,44 @@ export default function EditCustomerPage() {
                           )}
                         />
                       </Grid>
-                      {/* Search company, lens, vision type, and coating.
-                        Custom text is saved without a catalog link. */}
-                      <Grid size={{ xs: 12, md: 6 }}>
-                        <Autocomplete<LensProduct, false, false, true>
-                          freeSolo
-                          fullWidth
-                          openOnFocus
-                          autoHighlight
-                          clearOnBlur={false}
-                          noOptionsText="No matching lenses — type a custom name"
-                          options={lenses.filter(
-                            (item) => item.isActive || item.id === purchase.lensCatalogId,
-                          )}
-                          loading={catalogLoading}
-                          disabled={Boolean(saving)}
-                          filterOptions={lensFilter}
-                          getOptionLabel={(item) =>
-                            typeof item === "string"
-                              ? item
-                              : [item.company, item.lensName, item.visionType, item.coating]
-                                  .filter(Boolean)
-                                  .join(" - ")
-                          }
-                          isOptionEqualToValue={(option, value) =>
-                            typeof value !== "string" && option.id === value.id
-                          }
-                          value={
-                            lenses.find((item) => item.id === purchase.lensCatalogId) ??
-                            purchase.lensType
-                          }
-                          inputValue={purchase.lensType}
-                          onInputChange={(_, value, reason) => {
-                            if (reason === "input" || reason === "clear")
-                              editPurchase("lensType", value);
-                          }}
-                          onChange={(_, value) => selectLens(value)}
-                          renderInput={(params) => (
-                            <TextField
-                              {...params}
+                      {/* Smart Rx-aware lens selector with edit-mode backward compatibility. */}
+                      <Grid size={{ xs: 12 }}>
+                        {(() => {
+                          const activeRecord =
+                            customer.records.find((r) => r.id === recordId) ?? null;
+                          const linkedRx = activeRecord?.prescriptionId
+                            ? prescription && prescriptionId === activeRecord.prescriptionId
+                              ? prescription
+                              : (customer.prescriptions.find(
+                                  (p) => p.id === activeRecord.prescriptionId,
+                                ) ?? null)
+                            : null;
+                          return (
+                            <SmartLensSelector
+                              lenses={lenses}
+                              rx={linkedRx}
+                              text={purchase.lensType}
+                              catalogId={purchase.lensCatalogId}
+                              savedCatalogId={activeRecord?.lensCatalogId ?? null}
+                              preserveSavedSelection
                               label="Lens Type"
                               placeholder="Choose from catalog or type a lens"
-                              helperText={
-                                purchase.lensCatalogId
-                                  ? "Linked to Lens Catalog (saved historical name stays unchanged)"
-                                  : "Search company, model, coating or type a lens (max 100 characters)"
-                              }
+                              loading={catalogLoading}
+                              disabled={Boolean(saving)}
+                              onChange={(text, nextCatalogId) => {
+                                setPurchase((previous) =>
+                                  previous
+                                    ? {
+                                        ...previous,
+                                        lensType: text,
+                                        lensCatalogId: nextCatalogId || null,
+                                      }
+                                    : previous,
+                                );
+                              }}
                             />
-                          )}
-                        />
+                          );
+                        })()}
                       </Grid>
                       <Grid size={12}>
                         <Divider sx={{ my: 1 }} />

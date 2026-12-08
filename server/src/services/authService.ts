@@ -16,6 +16,44 @@ import { hashSessionToken } from "../utils/sessionCookie";
 
 const scrypt = promisify(scryptCallback);
 
+// Short in-memory TTL cache for validated sessions to prevent connection stampedes
+// when 6–10 dashboard/reminder requests arrive simultaneously on a cold NeonDB pool.
+const SESSION_CACHE_TTL_MS = 15_000;
+const SESSION_CACHE_MAX_ENTRIES = 50;
+
+type CachedAdminSession = {
+  id: number;
+  username: string;
+  email: string | null;
+  role: "ADMIN" | "USER";
+  accessLevel: "SUPER_ADMIN" | "MANAGER";
+  expiresAt: Date;
+  cachedUntil: number;
+};
+
+const sessionCache = new Map<string, CachedAdminSession>();
+
+export function invalidateSessionCacheByToken(token?: string): void {
+  if (!token || !/^[0-9a-f]{64}$/.test(token)) return;
+  sessionCache.delete(hashSessionToken(token));
+}
+
+export function invalidateSessionCacheByAdminId(adminId: number): void {
+  for (const [key, entry] of sessionCache.entries()) {
+    if (entry.id === adminId) {
+      sessionCache.delete(key);
+    }
+  }
+}
+
+function writeSessionCache(tokenHash: string, entry: CachedAdminSession): void {
+  if (sessionCache.size >= SESSION_CACHE_MAX_ENTRIES) {
+    const oldestKey = sessionCache.keys().next().value;
+    if (oldestKey) sessionCache.delete(oldestKey);
+  }
+  sessionCache.set(tokenHash, entry);
+}
+
 // Existing password hashes remain compatible; raw passwords are never persisted.
 export async function hashPassword(password: string) {
   if (password.length < 12 || password.length > 1024) {
@@ -105,6 +143,7 @@ export async function createSessionForAdmin(adminId: number, previousToken?: str
     return current;
   }, AUTH_TRANSACTION_OPTIONS);
 
+  invalidateSessionCacheByToken(previousToken);
   return {
     token,
     id: account.id,
@@ -145,16 +184,63 @@ export async function loginAdmin(username: string, password: string, previousTok
       data: { adminId: admin.id, tokenHash: hashSessionToken(token), expiresAt },
     });
   }, AUTH_TRANSACTION_OPTIONS);
-  return { token, id: admin.id, username: admin.username, email: admin.email, role: admin.role, expiresAt };
+  invalidateSessionCacheByToken(previousToken);
+  return {
+    token,
+    id: admin.id,
+    username: admin.username,
+    email: admin.email,
+    role: admin.role,
+    expiresAt,
+  };
 }
 
 // Verify a login session using PostgreSQL, with throttled sliding renewal for active mobile/PWA sessions.
+export function getCachedAdminSession(token?: string) {
+  if (!token || !/^[0-9a-f]{64}$/.test(token)) {
+    return null;
+  }
+  const tokenHash = hashSessionToken(token);
+  const now = Date.now();
+  const cached = sessionCache.get(tokenHash);
+  if (cached && cached.cachedUntil > now && cached.expiresAt.getTime() > now) {
+    return {
+      id: cached.id,
+      username: cached.username,
+      email: cached.email,
+      role: cached.role,
+      accessLevel: cached.accessLevel,
+      expiresAt: cached.expiresAt,
+      renewed: false,
+    };
+  }
+  return null;
+}
+
 export async function getAdminSession(token?: string) {
   if (!token || !/^[0-9a-f]{64}$/.test(token)) {
     return null;
   }
 
   const tokenHash = hashSessionToken(token);
+  const now = Date.now();
+
+  const cached = sessionCache.get(tokenHash);
+  if (cached) {
+    if (cached.cachedUntil > now && cached.expiresAt.getTime() > now) {
+      return {
+        id: cached.id,
+        username: cached.username,
+        email: cached.email,
+        role: cached.role,
+        accessLevel: cached.accessLevel,
+        expiresAt: cached.expiresAt,
+        renewed: false,
+      };
+    }
+    sessionCache.delete(tokenHash);
+  }
+
   const session = await prisma.adminSession.findUnique({
     where: { tokenHash },
     select: {
@@ -163,13 +249,14 @@ export async function getAdminSession(token?: string) {
     },
   });
 
-  const now = Date.now();
   if (!session || session.admin.isActive === false || session.expiresAt.getTime() <= now) {
+    sessionCache.delete(tokenHash);
     return null;
   }
 
   // Enforce strict 3-user email whitelist on every session restoration.
   if (isStrictWhitelistEnforced() && !getWhitelistedUser(session.admin.email)) {
+    sessionCache.delete(tokenHash);
     return null;
   }
 
@@ -191,13 +278,26 @@ export async function getAdminSession(token?: string) {
   }
 
   const whitelisted = getWhitelistedUser(session.admin.email);
+  const resolvedRole = whitelisted ? whitelisted.role : session.admin.role;
+  const resolvedAccessLevel =
+    whitelisted?.accessLevel ?? (session.admin.role === "ADMIN" ? "SUPER_ADMIN" : "MANAGER");
+
+  writeSessionCache(tokenHash, {
+    id: session.admin.id,
+    username: session.admin.username,
+    email: session.admin.email,
+    role: resolvedRole,
+    accessLevel: resolvedAccessLevel,
+    expiresAt,
+    cachedUntil: Math.min(expiresAt.getTime(), now + SESSION_CACHE_TTL_MS),
+  });
 
   return {
     id: session.admin.id,
     username: session.admin.username,
     email: session.admin.email,
-    role: whitelisted ? whitelisted.role : session.admin.role,
-    accessLevel: whitelisted?.accessLevel ?? (session.admin.role === "ADMIN" ? "SUPER_ADMIN" : "MANAGER"),
+    role: resolvedRole,
+    accessLevel: resolvedAccessLevel,
     expiresAt,
     renewed,
   };
@@ -206,6 +306,7 @@ export async function getAdminSession(token?: string) {
 // Remove the session when the Admin logs out.
 export async function logoutAdmin(token?: string) {
   if (!token || !/^[a-f0-9]{64}$/.test(token)) return;
+  invalidateSessionCacheByToken(token);
 
   await prisma.adminSession.deleteMany({
     where: { tokenHash: hashSessionToken(token) },
@@ -213,6 +314,7 @@ export async function logoutAdmin(token?: string) {
 }
 
 export async function resetAdminPassword(adminId: number, passwordHash: string): Promise<void> {
+  invalidateSessionCacheByAdminId(adminId);
   await prisma.$transaction(async (tx) => {
     await tx.admin.update({ where: { id: adminId }, data: { passwordHash } });
     await tx.adminSession.deleteMany({ where: { adminId } });

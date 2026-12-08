@@ -121,6 +121,16 @@ export type CustomerRecord = {
   // This is separate from createdAt.
   purchaseDate: string | null;
 
+  // Optional linked order tracking record.
+  order?: {
+    id: string;
+    orderNumber: string;
+    status: "PLACED" | "PROCESSING" | "READY" | "DELIVERED" | "CANCELLED";
+    expectedDeliveryDate: string | null;
+    deliveredAt: string | null;
+    cancelledAt: string | null;
+  } | null;
+
   // Database record creation time.
   createdAt: string;
 };
@@ -136,10 +146,24 @@ export type CustomerSummary = {
   mobNumber: string | null;
   gender: string | null;
   createdAt: string;
+  _count?: { records: number };
+  records?: { purchaseDate: string | null }[];
+  reminderSequences?: {
+    status: "SCHEDULED" | "IN_PROGRESS" | "COMPLETED" | "CANCELLED" | "PAUSED";
+    currentStep: number;
+    eligibilityDate: string;
+  }[];
+};
+
+export type CustomerReminderSequenceSummary = {
+  id: string;
+  status: "SCHEDULED" | "IN_PROGRESS" | "COMPLETED" | "CANCELLED" | "PAUSED";
+  currentStep: number;
+  eligibilityDate: string;
 };
 
 // Complete customer information and history.
-export type CustomerDetails = CustomerSummary & {
+export type CustomerDetails = Omit<CustomerSummary, "records" | "reminderSequences"> & {
   // nik - Keep the observation date so recorded age is never presented as today's age.
   ageAtRecording: number | null;
   ageRecordedAt: string | null;
@@ -153,6 +177,7 @@ export type CustomerDetails = CustomerSummary & {
 
   prescriptions: Prescription[];
   records: CustomerRecord[];
+  reminderSequences?: CustomerReminderSequenceSummary[];
 };
 
 export type CustomerPersonalUpdate = {

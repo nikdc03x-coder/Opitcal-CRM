@@ -1,6 +1,6 @@
 import type { Request, RequestHandler } from "express";
 
-import { getAdminSession } from "../services/authService";
+import { getAdminSession, getCachedAdminSession } from "../services/authService";
 import {
   clearSessionCookies,
   readSessionCookie,
@@ -8,7 +8,7 @@ import {
   setSessionCookies,
   validReadProof,
 } from "../utils/sessionCookie";
-import { clientOrigin } from "../config/authConfig";
+import { isAllowedOrigin } from "../config/authConfig";
 import { HttpError } from "../utils/errors";
 
 // Verify request origin for operations that change data.
@@ -17,20 +17,17 @@ export function validOrigin(req: Request): boolean {
     return true;
   }
 
-  const configured = clientOrigin();
-  if (req.headers.origin === configured) {
-    return true;
+  const origin = req.headers.origin;
+  if (!origin) {
+    return false;
   }
 
-  if (
-    process.env.NODE_ENV !== "production" &&
-    req.headers.origin &&
-    /^http:\/\/(localhost|127\.0\.0\.1):517[3-9]$/.test(req.headers.origin)
-  ) {
-    return true;
-  }
+  const forwardedHost = (req.headers["x-forwarded-host"] as string | undefined)
+    ?.split(",")[0]
+    ?.trim();
+  const requestHost = forwardedHost || req.headers.host;
 
-  return false;
+  return isAllowedOrigin(origin, requestHost);
 }
 
 export const requireTrustedOrigin: RequestHandler = (req, _res, next) => {
@@ -52,13 +49,18 @@ export const requireAdmin: RequestHandler = async (req, res, next) => {
     // Authenticate using the shared cookie helper.
     const token = readSessionCookie(req);
     if (validReadProof(req, token)) {
-      next();
-      return;
+      const cached = getCachedAdminSession(token);
+      if (cached) {
+        res.locals.adminId = cached.id;
+        res.locals.adminRole = cached.role;
+        next();
+        return;
+      }
     }
     const admin = await getAdminSession(token);
 
     if (!admin || !token) {
-      clearSessionCookies(res);
+      clearSessionCookies(res, req);
       res.status(401).json({
         success: false,
         message: "Admin login required.",
@@ -67,9 +69,9 @@ export const requireAdmin: RequestHandler = async (req, res, next) => {
     }
 
     if (admin.renewed) {
-      setSessionCookies(res, token, admin.expiresAt);
+      setSessionCookies(res, token, admin.expiresAt, req);
     } else {
-      setReadProof(res, token, admin.expiresAt);
+      setReadProof(res, token, admin.expiresAt, Date.now(), req);
     }
     res.locals.adminId = admin.id;
     res.locals.adminRole = admin.role;

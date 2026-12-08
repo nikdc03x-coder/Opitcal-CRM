@@ -33,13 +33,7 @@ import { addPurchase } from "../../services/customerApi";
 import { getFrames, getLenses } from "../../services/catalogApi";
 import { formatDate } from "../../utils/dates";
 import { getPurchaseFlag, sortPrescriptions } from "../../utils/customerHistory";
-import {
-  frameLabel,
-  lensLabel,
-  frameSearchText,
-  lensSearchText,
-  type EyeFieldName,
-} from "../../utils/opticalForm";
+import { frameLabel, frameSearchText, type EyeFieldName } from "../../utils/opticalForm";
 import {
   initialNewPurchaseForm,
   prepareNewPurchase,
@@ -48,6 +42,7 @@ import {
 } from "../../utils/newPurchaseForm";
 
 import ProductAutocomplete from "./ProductAutocomplete";
+import SmartLensSelector from "./SmartLensSelector";
 import OpticalPrescriptionFields, {
   PrescriptionMeasurementInput,
 } from "./OpticalPrescriptionFields";
@@ -415,7 +410,8 @@ export default function AddPurchaseDialog({
               <>
                 <OpticalPrescriptionFields
                   renderField={(name, measure, options, label) => {
-                    const prefix = name.slice(0, 7) as "re_dist" | "re_near" | "le_dist" | "le_near";
+                    const prefix = name.slice(0, 7) as
+                      "re_dist" | "re_near" | "le_dist" | "le_near";
                     return (
                       <PrescriptionMeasurementInput
                         key={name}
@@ -498,15 +494,20 @@ export default function AddPurchaseDialog({
                     />
                   </Grid>
 
-                  <Grid size={{ xs: 12, md: 6 }}>
-                    <ProductAutocomplete
-                      options={lenses}
+                  <Grid size={{ xs: 12 }}>
+                    <SmartLensSelector
+                      lenses={lenses}
+                      rx={
+                        values.prescriptionMode === "NEW"
+                          ? values.prescription
+                          : values.prescriptionMode === "EXISTING"
+                            ? selectedRx
+                            : null
+                      }
                       text={values.lensType}
                       catalogId={values.lensCatalogId}
                       label="Lens Type (Optional)"
                       placeholder="Search, type, or leave blank"
-                      productLabel={lensLabel}
-                      searchText={lensSearchText}
                       disabled={saving}
                       loading={catalogLoading}
                       error={errors.lensType}

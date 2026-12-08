@@ -8,7 +8,6 @@ import {
   verifyAdminCredentials,
 } from "../services/authService";
 import { loginWithGoogle } from "../services/googleAuthService";
-import { createTwoFactorChallenge, verifyTwoFactorChallenge } from "../services/twoFactorService";
 import {
   getWhitelistedUser,
   googleClientId,
@@ -27,11 +26,6 @@ const googleLoginSchema = z.object({
   credential: z.string().min(20).max(4096),
 });
 
-const verifyTwoFactorSchema = z.object({
-  challengeId: z.string().min(16).max(128),
-  code: z.string().trim().regex(/^\d{6}$/, "Enter the 6-digit verification code."),
-});
-
 export function authConfig(_req: Request, res: Response): void {
   const clientId = googleClientId();
   res.json({
@@ -47,7 +41,7 @@ export async function googleLogin(req: Request, res: Response): Promise<void> {
   if (!parsed.success) throw new HttpError("A valid Google credential is required.", 400);
 
   const session = await loginWithGoogle(parsed.data.credential, readSessionCookie(req));
-  setSessionCookies(res, session.token, session.expiresAt);
+  setSessionCookies(res, session.token, session.expiresAt, req);
   res.json({
     success: true,
     admin: {
@@ -65,7 +59,6 @@ export async function login(req: Request, res: Response): Promise<void> {
   if (!credentials.success) throw new HttpError("A valid username and password are required.");
   const { username, password } = credentials.data;
 
-  // Under strict 3-user lockdown, fallback password login requires whitelisted email + Email 2FA OTP.
   if (isStrictWhitelistEnforced()) {
     const account = await verifyAdminCredentials(username, password);
     if (!account) throw new HttpError("Invalid username or password.", 401);
@@ -73,52 +66,30 @@ export async function login(req: Request, res: Response): Promise<void> {
     const whitelisted = getWhitelistedUser(account.email);
     if (!whitelisted) {
       throw new HttpError(
-        "Access Denied: This account is not on the authorized 3-user CRM whitelist.",
+        "Access Denied: This account is not on the authorized 3-user CRM allowlist.",
         403,
       );
     }
 
-    const challenge = await createTwoFactorChallenge(account.id, whitelisted.email);
+    const session = await createSessionForAdmin(account.id, readSessionCookie(req));
+    setSessionCookies(res, session.token, session.expiresAt, req);
     res.json({
       success: true,
-      requiresTwoFactor: true,
-      challengeId: challenge.challengeId,
-      maskedEmail: challenge.maskedEmail,
-      message: `A 6-digit verification code has been sent to ${challenge.maskedEmail}.`,
+      admin: {
+        id: session.id,
+        username: session.username,
+        email: session.email,
+        role: whitelisted.role,
+        accessLevel: whitelisted.accessLevel,
+      },
     });
     return;
   }
 
   const session = await loginAdmin(username, password, readSessionCookie(req));
   if (!session) throw new HttpError("Invalid username or password.", 401);
-  setSessionCookies(res, session.token, session.expiresAt);
+  setSessionCookies(res, session.token, session.expiresAt, req);
   res.json({ success: true, admin: { id: session.id, username: session.username } });
-}
-
-export async function verifyTwoFactor(req: Request, res: Response): Promise<void> {
-  const parsed = verifyTwoFactorSchema.safeParse(req.body);
-  if (!parsed.success) {
-    throw new HttpError(parsed.error.issues[0]?.message || "Invalid 2FA verification payload.", 400);
-  }
-
-  const verified = verifyTwoFactorChallenge(parsed.data.challengeId, parsed.data.code);
-  const whitelisted = getWhitelistedUser(verified.email);
-  if (!whitelisted) {
-    throw new HttpError("Access Denied: Account is not authorized.", 403);
-  }
-
-  const session = await createSessionForAdmin(verified.adminId, readSessionCookie(req));
-  setSessionCookies(res, session.token, session.expiresAt);
-  res.json({
-    success: true,
-    admin: {
-      id: session.id,
-      username: session.username,
-      email: session.email,
-      role: whitelisted.role,
-      accessLevel: whitelisted.accessLevel,
-    },
-  });
 }
 
 // Identity restoration always consults Neon. The client calls it once per layout mount.
@@ -126,13 +97,13 @@ export async function currentAdmin(req: Request, res: Response): Promise<void> {
   const token = readSessionCookie(req);
   const admin = await getAdminSession(token);
   if (!admin || !token) {
-    clearSessionCookies(res);
+    clearSessionCookies(res, req);
     throw new HttpError("Not logged in.", 401);
   }
   if (admin.renewed) {
-    setSessionCookies(res, token, admin.expiresAt);
+    setSessionCookies(res, token, admin.expiresAt, req);
   } else {
-    setReadProof(res, token, admin.expiresAt);
+    setReadProof(res, token, admin.expiresAt, Date.now(), req);
   }
   res.json({
     success: true,
@@ -148,6 +119,6 @@ export async function currentAdmin(req: Request, res: Response): Promise<void> {
 
 export async function logout(req: Request, res: Response): Promise<void> {
   await logoutAdmin(readSessionCookie(req));
-  clearSessionCookies(res);
+  clearSessionCookies(res, req);
   res.json({ success: true, message: "Logged out successfully." });
 }

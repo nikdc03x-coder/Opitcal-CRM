@@ -3,6 +3,7 @@ export type AnalyticsPeriod = { from: string | null; to: string | null; label: s
 export type PurchaseMix = "Frame Only" | "Lens Only" | "Frame + Lens" | "Unclassified";
 export type AnalyticsSummary = {
   purchases: number;
+  itemsSold: number;
   value: string;
   customers: number;
   average: string;

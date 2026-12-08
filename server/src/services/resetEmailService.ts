@@ -34,7 +34,7 @@ export async function sendResetEmail(email: string, token: string) {
     from: config.from,
     to: [email],
     subject: "Reset your Optical CRM password",
-    text: `A password reset was requested for your Optical CRM account. Open this link to set your password:\n\n${link}\n\nThis link expires in 30 minutes and can be used once. If you did not request this, ignore this email.`,
+    text: `A password reset was requested for your Optical CRM account. Open this link to set your password:\n\n${link}\n\nThis link expires in 15 minutes and can be used once. If you did not request this, ignore this email.`,
   };
   if (config.provider === "smtp") {
     const transport = createResetEmailTransport();

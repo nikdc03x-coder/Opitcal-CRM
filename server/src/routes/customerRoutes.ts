@@ -8,6 +8,7 @@ import {
   showCustomer,
   addCustomer,
   editCustomer,
+  identityMatch,
 } from "../controllers/customerController";
 
 import { editPurchase, editPrescription, addPurchase } from "../controllers/historyController";
@@ -25,7 +26,10 @@ router.post("/:id/records/:recordId/restore", restoreData);
 // Search customers by name or mobile number.
 router.get("/", listCustomers);
 
-// Register a new customer.
+// Check whether (firstName + phone) matches an existing customer or family member.
+router.get("/identity-match", identityMatch);
+
+// Register a new customer (or merge into existing matching identity).
 router.post("/", addCustomer);
 
 // View one customer using their unique ID.

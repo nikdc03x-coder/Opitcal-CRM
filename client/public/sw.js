@@ -1,8 +1,10 @@
-const CACHE_NAME = "optical-crm-shell-v1";
+const CACHE_NAME = "optical-crm-shell-__SW_BUILD_ID__";
 const SHELL_ASSETS = [
   "/",
   "/manifest.webmanifest",
-  "/favicon.svg",
+  "/favicon.ico",
+  "/icons/favicon-32x32.png",
+  "/icons/apple-touch-icon-180.png",
   "/icons/icon-192.png",
   "/icons/icon-512.png",
 ];
@@ -60,8 +62,14 @@ self.addEventListener("fetch", (event) => {
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
 
-  // Strictly NetworkOnly for API endpoints — never cache customer, Rx, or auth data.
-  if (url.pathname.startsWith("/api/")) return;
+  // Strictly NetworkOnly for API endpoints and public /r/:slug short-link redirects.
+  if (
+    url.pathname.startsWith("/api/") ||
+    url.pathname === "/r" ||
+    url.pathname.startsWith("/r/")
+  ) {
+    return;
+  }
 
   // App navigation requests: network-first, fallback to cached shell or offline page.
   if (request.mode === "navigate") {
@@ -84,7 +92,7 @@ self.addEventListener("fetch", (event) => {
   if (
     url.pathname.startsWith("/assets/") ||
     url.pathname.startsWith("/icons/") ||
-    url.pathname === "/favicon.svg" ||
+    url.pathname === "/favicon.ico" ||
     url.pathname === "/manifest.webmanifest"
   ) {
     event.respondWith(

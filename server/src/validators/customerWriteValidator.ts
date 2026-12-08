@@ -1,13 +1,23 @@
 import { z } from "zod";
+import { normalizePhone } from "../utils/customerIdentity";
 
 // Validate customer and catalog data before saving.
 
-// Mobile numbers are optional.
-const phoneSchema = z
-  .string()
-  .regex(/^[6-9]\d{9}$/, "Enter a valid 10-digit mobile number")
-  .nullable()
-  .optional();
+// Mobile numbers are optional; normalize spaces, dashes, +91, or leading 0 before validation.
+const phoneSchema = z.preprocess(
+  (value) => {
+    if (value === null || value === undefined) return value;
+    if (typeof value !== "string") return value;
+    const trimmed = value.trim();
+    if (!trimmed) return null;
+    return normalizePhone(trimmed) ?? trimmed;
+  },
+  z
+    .string()
+    .regex(/^[6-9]\d{9}$/, "Enter a valid 10-digit mobile number")
+    .nullable()
+    .optional(),
+);
 
 function isValidCalendarDate(value: string): boolean {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) {

@@ -1,0 +1,16 @@
+node_modules/
+dist/
+build/
+.next/
+.git/
+coverage/
+*.csv
+*.sql
+*.dump
+*.glb
+*.gltf
+*.mp4
+*.zip
+package-lock.json
+yarn.lock
+pnpm-lock.yaml

@@ -50,7 +50,7 @@ import WhatsAppIcon from "@mui/icons-material/WhatsApp";
 
 import { Link, useLocation, useSearchParams } from "react-router";
 
-import { searchCustomers } from "../services/customerApi";
+import { searchCustomersWithMeta } from "../services/customerApi";
 import { type CustomerSummary } from "../models/customer";
 import { customerDetailsUrl } from "../utils/customerHistory";
 
@@ -123,11 +123,23 @@ export default function CustomersPage() {
   const search = params.get("search") ?? "";
 
   const [customers, setCustomers] = useState<CustomerSummary[]>([]);
+  const [totalCount, setTotalCount] = useState<number>(0);
+  const [lastUpdatedAt, setLastUpdatedAt] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [retryCount, setRetryCount] = useState(0);
 
   const searchInputRef = useRef<HTMLInputElement>(null);
+
+  const sharedPhoneSet = new Set<string>();
+  const seenPhones = new Set<string>();
+  for (const c of customers) {
+    const digits = (c.mobNumber ?? "").replace(/\D/g, "").slice(-10);
+    if (digits.length === 10) {
+      if (seenPhones.has(digits)) sharedPhoneSet.add(digits);
+      else seenPhones.add(digits);
+    }
+  }
 
   // Focus the search input cleanly without causing aria-hidden race conditions on #root.
   useEffect(() => {
@@ -159,10 +171,12 @@ export default function CustomersPage() {
         setError("");
 
         try {
-          const results = await searchCustomers(search, controller.signal);
+          const result = await searchCustomersWithMeta(search, controller.signal);
 
           if (!controller.signal.aborted) {
-            setCustomers(results);
+            setCustomers(result.data);
+            setTotalCount(result.totalCount);
+            setLastUpdatedAt(result.syncedAt ?? new Date().toISOString());
           }
         } catch (err) {
           if (!controller.signal.aborted) {
@@ -228,9 +242,32 @@ export default function CustomersPage() {
               Customers
             </Typography>
 
-            <Typography variant="body2" color="text.secondary" sx={{ mt: 0.75 }}>
-              Find customers and manage their optical records.
-            </Typography>
+            <Stack direction="row" spacing={1} sx={{ mt: 0.75, alignItems: "center", flexWrap: "wrap" }}>
+              <Typography variant="body2" color="text.secondary">
+                Find customers and manage their optical records.
+              </Typography>
+              {!loading && totalCount > 0 && (
+                <Chip
+                  size="small"
+                  variant="outlined"
+                  label={`${totalCount} total`}
+                  sx={{ fontWeight: 600, height: 22 }}
+                />
+              )}
+              {lastUpdatedAt && (
+                <Tooltip title="Click to refresh customer list">
+                  <Chip
+                    size="small"
+                    variant="outlined"
+                    color="success"
+                    icon={<RefreshOutlined sx={{ fontSize: 14 }} />}
+                    label={`Live · ${new Date(lastUpdatedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })}`}
+                    onClick={retrySearch}
+                    sx={{ cursor: "pointer", fontWeight: 600, height: 22 }}
+                  />
+                </Tooltip>
+              )}
+            </Stack>
           </Box>
 
           <Button
@@ -563,6 +600,16 @@ export default function CustomersPage() {
                           <Typography variant="caption" color="text.secondary">
                             Added {formatDate(customer.createdAt)}
                           </Typography>
+
+                          {customer.mobNumber &&
+                            sharedPhoneSet.has(customer.mobNumber.replace(/\D/g, "").slice(-10)) && (
+                              <Chip
+                                size="small"
+                                variant="outlined"
+                                label="Family / Shared phone"
+                                sx={{ height: 20, fontSize: "0.7rem" }}
+                              />
+                            )}
                         </Stack>
                       }
                     />

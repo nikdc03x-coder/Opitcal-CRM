@@ -53,6 +53,7 @@ model Shop {
   reminderSetting ShopReminderSetting?
   reminderSequences ReminderSequence[]
   reminderTemplates ReminderTemplate[]
+  shortLinks ShortLink[]
 }
 
 // 3. CUSTOMER
@@ -96,6 +97,8 @@ model Customer {
   // Multiple customers can share a phone number.
   @@index([shopId, mobNumber])
   @@index([shopId, name])
+  @@index([shopId, isActive, deletedAt, createdAt])
+  @@index([shopId, deletedAt, isActive, mobNumber])
 }
 
 // 4. PRESCRIPTION HISTORY
@@ -243,6 +246,7 @@ model CustomerRecord {
 
   @@unique([customerId, legacyMongoId])
   @@index([customerId, createdAt])
+  @@index([deletedAt, purchaseDate])
   @@index([frameCatalogId])
   @@index([lensCatalogId])
 }
@@ -386,6 +390,7 @@ enum WhatsAppMode {
   DISABLED
   MANUAL_FREE
   META_TEST
+  META_LIVE
 }
 
 enum SequenceStatus {
@@ -416,6 +421,7 @@ enum AttemptStatus {
 enum SendingChannel {
   MANUAL_CLICK_TO_CHAT
   META_CLOUD_API_TEST
+  META_CLOUD_API_LIVE
 }
 
 enum ConsentStatus {
@@ -427,7 +433,7 @@ enum ConsentStatus {
 model ShopReminderSetting {
   id              String       @id @default(uuid())
   shopId          String       @unique
-  mode            WhatsAppMode @default(DISABLED)
+  mode            WhatsAppMode @default(MANUAL_FREE)
   optOutKeywords  String       @default("STOP,UNSUBSCRIBE,CANCEL")
   createdAt       DateTime     @default(now())
   updatedAt       DateTime     @updatedAt
@@ -471,7 +477,7 @@ model ReminderSequence {
   id                 String                      @id @default(uuid())
   shopId             String
   customerId         String
-  purchaseRecordId   String
+  purchaseRecordId   String?
   status             SequenceStatus              @default(SCHEDULED)
   currentStep        Int                         @default(1)
   eligibilityDate    DateTime                    @db.Date
@@ -484,11 +490,12 @@ model ReminderSequence {
 
   shop           Shop              @relation(fields: [shopId], references: [id], onDelete: Cascade)
   customer       Customer          @relation(fields: [customerId], references: [id], onDelete: Cascade)
-  purchaseRecord CustomerRecord    @relation(fields: [purchaseRecordId], references: [id], onDelete: Cascade)
+  purchaseRecord CustomerRecord?   @relation(fields: [purchaseRecordId], references: [id], onDelete: Cascade)
   attempts       ReminderAttempt[]
 
-  @@unique([purchaseRecordId])
+  @@index([purchaseRecordId])
   @@index([shopId, status])
+  @@index([shopId, status, eligibilityDate])
   @@index([customerId, status])
   @@index([eligibilityDate])
 }
@@ -505,6 +512,8 @@ model ReminderAttempt {
   deliveredAt      DateTime?
   failedAt         DateTime?
   failureReason    String?
+  metaErrorCode    Int?
+  nextCheckupDate  DateTime?       @db.Date
   recipientPhone   String
   messageContent   String          @db.Text
   metaMessageId    String?         @unique
@@ -517,4 +526,21 @@ model ReminderAttempt {
 
   @@index([sequenceId, stepNumber])
   @@index([status, scheduledFor])
+  @@index([status, scheduledFor, stepNumber])
+}
+
+model ShortLink {
+  id         String   @id @default(uuid())
+  shopId     String
+  slug       String   @unique
+  title      String
+  targetUrl  String   @db.Text
+  clickCount Int      @default(0)
+  isActive   Boolean  @default(true)
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  shop Shop @relation(fields: [shopId], references: [id], onDelete: Cascade)
+
+  @@index([shopId, isActive])
 }

@@ -1,8 +1,6 @@
-import fs from 'fs';
-import path from 'path';
-import { parse } from 'csv-parse';
-import dayjs from 'dayjs';
-import { v4 as uuidv4 } from 'uuid';
+import fs from "fs";
+import path from "path";
+import { parse } from "csv-parse";
 
 /**
  * CLI arguments:
@@ -17,10 +15,10 @@ function parseArgs() {
     if (idx !== -1 && idx + 1 < args.length) return args[idx + 1];
     return undefined;
   };
-  const input = getArg('--input');
-  const report = getArg('--report');
+  const input = getArg("--input");
+  const report = getArg("--report");
   if (!input || !report) {
-    console.error('Usage: node cleanLegacyCsv.ts --input <csv> --report <json>');
+    console.error("Usage: node cleanLegacyCsv.ts --input <csv> --report <json>");
     process.exit(1);
   }
   return { input, report };
@@ -35,7 +33,7 @@ interface RawRow {
   [key: string]: any; // other fields like prescriptions, mrp, dates, etc.
 }
 
-interface CleanedRow extends RawRow {
+interface CleanedRow extends Omit<RawRow, "mobNumber"> {
   // normalized fields
   mobNumber?: string | null;
   gender?: string | null;
@@ -51,15 +49,13 @@ async function main() {
   const { input, report } = parseArgs();
 
   const records: RawRow[] = [];
-  const parser = fs
-    .createReadStream(input)
-    .pipe(
-      parse({
-        columns: true,
-        trim: true,
-        skip_empty_lines: true,
-      })
-    );
+  const parser = fs.createReadStream(input).pipe(
+    parse({
+      columns: true,
+      trim: true,
+      skip_empty_lines: true,
+    }),
+  );
 
   for await (const record of parser) {
     records.push(record as RawRow);
@@ -67,12 +63,15 @@ async function main() {
 
   // Data‑quality analysis
   const total = records.length;
-  const missingMob = records.filter(r => !r.mobNumber).length;
-  const duplicateIds = records.reduce((acc, r) => {
-    acc[r._id] = (acc[r._id] || 0) + 1;
-    return acc;
-  }, {} as Record<string, number>);
-  const duplicateCount = Object.values(duplicateIds).filter(c => c > 1).length;
+  const missingMob = records.filter((r) => !r.mobNumber).length;
+  const duplicateIds = records.reduce(
+    (acc, r) => {
+      acc[r._id] = (acc[r._id] || 0) + 1;
+      return acc;
+    },
+    {} as Record<string, number>,
+  );
+  const duplicateCount = Object.values(duplicateIds).filter((c) => c > 1).length;
 
   const reportObj = {
     totalRecords: total,
@@ -85,12 +84,12 @@ async function main() {
   // Ensure directory exists
   const reportDir = path.dirname(report);
   fs.mkdirSync(reportDir, { recursive: true });
-  fs.writeFileSync(report, JSON.stringify(reportObj, null, 2), 'utf-8');
+  fs.writeFileSync(report, JSON.stringify(reportObj, null, 2), "utf-8");
 
-  console.log('Data‑quality report written to', report);
+  console.log("Data‑quality report written to", report);
 }
 
-main().catch(err => {
-  console.error('Error during cleaning:', err);
+main().catch((err) => {
+  console.error("Error during cleaning:", err);
   process.exit(1);
 });

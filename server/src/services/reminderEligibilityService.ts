@@ -1,6 +1,6 @@
 import { prisma } from "../config/database";
 import { calculateSixMonthEligibility, DEFAULT_REMINDER_TEMPLATES } from "./reminderUtils";
-import { shopToday } from "../utils/date";
+import { shopToday, shopAddDays } from "../utils/date";
 
 export interface SyncReminderOptions {
   shopId: string;
@@ -26,7 +26,7 @@ export async function ensureShopReminderDefaults(shopId: string) {
     where: { shopId },
     create: {
       shopId,
-      mode: "DISABLED", // default zero cost
+      mode: "MANUAL_FREE", // default zero cost
     },
     update: {},
   });
@@ -89,6 +89,28 @@ export async function syncReminderEligibility(
     },
   });
 
+  // Batch-fetch latest purchase date per active sequence customer to avoid N+1 queries
+  const activeCustomerIds = Array.from(
+    new Set(activeSequences.filter((s) => s.purchaseRecordId).map((s) => s.customerId)),
+  );
+  const latestPurchaseByCustomer = new Map<string, { id: string; date: Date }>();
+  if (activeCustomerIds.length > 0) {
+    const recentRecords = await prisma.customerRecord.findMany({
+      where: {
+        customerId: { in: activeCustomerIds },
+        deletedAt: null,
+        purchaseDate: { not: null },
+      },
+      select: { id: true, customerId: true, purchaseDate: true },
+      orderBy: [{ purchaseDate: "desc" }, { createdAt: "desc" }],
+    });
+    for (const rec of recentRecords) {
+      if (rec.purchaseDate && !latestPurchaseByCustomer.has(rec.customerId)) {
+        latestPurchaseByCustomer.set(rec.customerId, { id: rec.id, date: rec.purchaseDate });
+      }
+    }
+  }
+
   for (const seq of activeSequences) {
     // Condition A: Customer soft-deleted or inactive
     if (seq.customer.deletedAt || !seq.customer.isActive) {
@@ -128,7 +150,7 @@ export async function syncReminderEligibility(
     }
 
     // Condition C: Purchase record soft-deleted
-    if (seq.purchaseRecord.deletedAt) {
+    if (seq.purchaseRecord?.deletedAt) {
       await prisma.reminderSequence.update({
         where: { id: seq.id },
         data: {
@@ -145,33 +167,30 @@ export async function syncReminderEligibility(
     }
 
     // Condition D: New purchase occurred AFTER this sequence's purchase date
-    const seqPurchaseDate = seq.purchaseRecord.purchaseDate ?? seq.purchaseRecord.createdAt;
-    const newerPurchase = await prisma.customerRecord.findFirst({
-      where: {
-        customerId: seq.customerId,
-        deletedAt: null,
-        id: { not: seq.purchaseRecordId },
-        purchaseDate: {
-          gt: seqPurchaseDate,
-        },
-      },
-    });
+    if (seq.purchaseRecord && seq.purchaseRecordId) {
+      const seqPurchaseDate = seq.purchaseRecord.purchaseDate ?? seq.purchaseRecord.createdAt;
+      const latestForCustomer = latestPurchaseByCustomer.get(seq.customerId);
+      const hasNewerPurchase =
+        latestForCustomer &&
+        latestForCustomer.id !== seq.purchaseRecordId &&
+        latestForCustomer.date > seqPurchaseDate;
 
-    if (newerPurchase) {
-      await prisma.reminderSequence.update({
-        where: { id: seq.id },
-        data: {
-          status: "CANCELLED",
-          cancelledAt: new Date(),
-          cancellationReason: "NEW_PURCHASE",
-        },
-      });
-      await prisma.reminderAttempt.updateMany({
-        where: { sequenceId: seq.id, status: "PENDING" },
-        data: { status: "CANCELLED" },
-      });
-      sequencesCancelledNewPurchase++;
-      continue;
+      if (hasNewerPurchase) {
+        await prisma.reminderSequence.update({
+          where: { id: seq.id },
+          data: {
+            status: "CANCELLED",
+            cancelledAt: new Date(),
+            cancellationReason: "NEW_PURCHASE",
+          },
+        });
+        await prisma.reminderAttempt.updateMany({
+          where: { sequenceId: seq.id, status: "PENDING" },
+          data: { status: "CANCELLED" },
+        });
+        sequencesCancelledNewPurchase++;
+        continue;
+      }
     }
   }
 
@@ -193,6 +212,16 @@ export async function syncReminderEligibility(
       reminderSequences: {
         orderBy: { createdAt: "desc" },
         take: 1,
+      },
+    },
+  });
+
+  // Pre-fetch Step 1 template once outside the loop
+  const step1Template = await prisma.reminderTemplate.findUnique({
+    where: {
+      shopId_stepNumber: {
+        shopId,
+        stepNumber: 1,
       },
     },
   });
@@ -233,15 +262,6 @@ export async function syncReminderEligibility(
     });
 
     // Create initial Step 1 attempt
-    const step1Template = await prisma.reminderTemplate.findUnique({
-      where: {
-        shopId_stepNumber: {
-          shopId,
-          stepNumber: 1,
-        },
-      },
-    });
-
     await prisma.reminderAttempt.create({
       data: {
         sequenceId: seq.id,
@@ -257,7 +277,8 @@ export async function syncReminderEligibility(
     sequencesCreated++;
   }
 
-  // Count due reminders as of refDate
+  // Count due reminders as of end of refDate (shop calendar day)
+  const nextDay = shopAddDays(1, refDate);
   const dueRemindersCount = await prisma.reminderAttempt.count({
     where: {
       sequence: {
@@ -265,7 +286,7 @@ export async function syncReminderEligibility(
         status: { in: ["SCHEDULED", "IN_PROGRESS"] },
       },
       status: "PENDING",
-      scheduledFor: { lte: refDate },
+      scheduledFor: { lt: nextDay },
     },
   });
 

@@ -80,7 +80,9 @@ async function main() {
       continue;
     }
     if (c.name !== group.name) {
-      failures.push(`Customer ${group.primaryLegacyId} name mismatch: "${c.name}" vs "${group.name}"`);
+      failures.push(
+        `Customer ${group.primaryLegacyId} name mismatch: "${c.name}" vs "${group.name}"`,
+      );
     }
     if (c.mobNumber !== group.mobNumber) {
       failures.push(
@@ -98,7 +100,9 @@ async function main() {
       );
     }
     if (c.reference !== null) {
-      failures.push(`Customer ${group.primaryLegacyId} reference should be null, got "${c.reference}"`);
+      failures.push(
+        `Customer ${group.primaryLegacyId} reference should be null, got "${c.reference}"`,
+      );
     }
   }
 
@@ -111,10 +115,14 @@ async function main() {
       continue;
     }
     if (r.specsType !== visit.specsType) {
-      failures.push(`Record ${visit.legacyId} specsType mismatch: "${r.specsType}" vs "${visit.specsType}"`);
+      failures.push(
+        `Record ${visit.legacyId} specsType mismatch: "${r.specsType}" vs "${visit.specsType}"`,
+      );
     }
     if (r.lensType !== visit.lensType) {
-      failures.push(`Record ${visit.legacyId} lensType mismatch: "${r.lensType}" vs "${visit.lensType}"`);
+      failures.push(
+        `Record ${visit.legacyId} lensType mismatch: "${r.lensType}" vs "${visit.lensType}"`,
+      );
     }
     if (toPaise(r.mrp) !== toPaise(visit.mrp)) {
       failures.push(`Record ${visit.legacyId} mrp mismatch: ${r.mrp} vs ${visit.mrp}`);

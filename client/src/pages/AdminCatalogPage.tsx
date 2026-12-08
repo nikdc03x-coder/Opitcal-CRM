@@ -99,7 +99,7 @@ const emptyLens: LensForm = {
 // These are suggestions, not mandatory choices.
 // Staff may type a custom vision type or coating.
 
-const visionTypes = ["Single Vision", "Bifocal", "Progressive", "Trifocal", "Other"];
+const visionTypes = ["Single Vision", "Bifocal", "Progressive"];
 
 const coatingOptions = ["HC", "ARC", "Bluecut Green Coat", "Bluecut Blue Coat", "NightDrive"];
 

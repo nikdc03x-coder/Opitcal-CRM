@@ -55,24 +55,33 @@ export function databasePoolConfig(env: Environment = process.env): PoolConfig {
     max: boundedInteger(env.DB_POOL_MAX, 10, 50, "DB_POOL_MAX"),
     connectionTimeoutMillis: boundedInteger(
       env.DB_POOL_CONNECT_TIMEOUT_MS,
-      10000,
+      15000,
       60000,
       "DB_POOL_CONNECT_TIMEOUT_MS",
     ),
     idleTimeoutMillis: boundedInteger(
       env.DB_POOL_IDLE_TIMEOUT_MS,
-      120000,
+      20000,
       600000,
       "DB_POOL_IDLE_TIMEOUT_MS",
     ),
     query_timeout: boundedInteger(
       env.DB_POOL_QUERY_TIMEOUT_MS,
-      15000,
+      20000,
       60000,
       "DB_POOL_QUERY_TIMEOUT_MS",
     ),
+    statement_timeout: boundedInteger(
+      env.DB_POOL_STATEMENT_TIMEOUT_MS,
+      20000,
+      60000,
+      "DB_POOL_STATEMENT_TIMEOUT_MS",
+    ),
     keepAlive: true,
+    keepAliveInitialDelayMillis: 10000,
     application_name: "optical-crm",
+    // Force IPv4 on Windows Node.js to avoid IPv6 dual-stack ETIMEDOUT to Neon endpoints.
+    ...({ family: 4 } as Partial<PoolConfig>),
   };
 }
 

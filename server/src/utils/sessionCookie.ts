@@ -5,10 +5,25 @@ import { READ_PROOF_AGE_MS, SESSION_AGE_MS, sessionSecret } from "../config/auth
 export const SESSION_COOKIE = "optical_crm_session";
 export const READ_PROOF_COOKIE = "optical_crm_read_proof";
 
-export function cookieOptions(): CookieOptions {
+export function isSecureRequest(req?: Request): boolean {
+  if (req) {
+    const forwardedProto = (req.headers["x-forwarded-proto"] as string | undefined)
+      ?.split(",")[0]
+      ?.trim()
+      .toLowerCase();
+    if (forwardedProto === "https" || req.secure) return true;
+    const origin = req.headers.origin;
+    if (typeof origin === "string" && origin.startsWith("https://")) return true;
+    // Allow plain HTTP cookies when explicitly running on localhost/LAN HTTP
+    if (forwardedProto === "http") return false;
+  }
+  return process.env.NODE_ENV === "production";
+}
+
+export function cookieOptions(req?: Request): CookieOptions {
   return {
     httpOnly: true,
-    secure: process.env.NODE_ENV === "production",
+    secure: isSecureRequest(req),
     // Lax preserves sessions on top-level cross-app returns (e.g. WhatsApp -> PWA)
     // while all mutating API endpoints remain protected by validOrigin() CSRF checks.
     sameSite: "lax",
@@ -45,12 +60,13 @@ export function setReadProof(
   token: string,
   sessionExpiresAt: Date,
   now = Date.now(),
+  req?: Request,
 ): void {
   const expiresAt = Math.min(sessionExpiresAt.getTime(), now + READ_PROOF_AGE_MS);
   if (expiresAt <= now) return;
   const expiry = String(expiresAt);
   res.cookie(READ_PROOF_COOKIE, `${expiry}.${signature(token, expiry).toString("hex")}`, {
-    ...cookieOptions(),
+    ...cookieOptions(req),
     maxAge: expiresAt - now,
   });
 }
@@ -68,15 +84,20 @@ export function validReadProof(req: Request, token: string | undefined, now = Da
   return timingSafeEqual(Buffer.from(mac, "hex"), signature(token, expiry));
 }
 
-export function setSessionCookies(res: Response, token: string, expiresAt: Date): void {
+export function setSessionCookies(
+  res: Response,
+  token: string,
+  expiresAt: Date,
+  req?: Request,
+): void {
   res.cookie(SESSION_COOKIE, token, {
-    ...cookieOptions(),
+    ...cookieOptions(req),
     maxAge: Math.min(SESSION_AGE_MS, expiresAt.getTime() - Date.now()),
   });
-  setReadProof(res, token, expiresAt);
+  setReadProof(res, token, expiresAt, Date.now(), req);
 }
 
-export function clearSessionCookies(res: Response): void {
-  res.clearCookie(SESSION_COOKIE, cookieOptions());
-  res.clearCookie(READ_PROOF_COOKIE, cookieOptions());
+export function clearSessionCookies(res: Response, req?: Request): void {
+  res.clearCookie(SESSION_COOKIE, cookieOptions(req));
+  res.clearCookie(READ_PROOF_COOKIE, cookieOptions(req));
 }

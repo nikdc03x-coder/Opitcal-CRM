@@ -1,23 +1,30 @@
 import "dotenv/config";
+import dns from "node:dns";
 import app from "./app";
-import { prisma } from "./config/database";
+import { prisma, warmUpDatabase } from "./config/database";
 import { sessionSecret } from "./config/authConfig";
 import { logError } from "./utils/logError";
 import { getShopId } from "./services/shopService";
 
-// Read the port from the environment.
-const PORT = Number(process.env.PORT ?? 5000);
+// Prefer IPv4 DNS resolution on Windows/container hosts to prevent IPv6 ETIMEDOUT to NeonDB.
+dns.setDefaultResultOrder("ipv4first");
+
+// Read the port from the environment (Cloud Run injects PORT=8080).
+const defaultPort = process.env.NODE_ENV === "production" ? 8080 : 5000;
+const PORT = Number(process.env.PORT) || defaultPort;
+const HOST = process.env.HOST ?? "0.0.0.0";
 if (!Number.isInteger(PORT) || PORT < 1 || PORT > 65535)
   throw new Error("PORT must be between 1 and 65535.");
 sessionSecret();
 
-// Start the backend server.
-const server = app.listen(PORT, () => {
-  console.log(`Optical CRM API running on port ${PORT}`);
+// Start the backend server bound to 0.0.0.0 for Cloud Run / container networking.
+const server = app.listen(PORT, HOST, () => {
+  console.log(`Optical CRM API running on http://${HOST}:${PORT}`);
   console.log(`Health: http://localhost:${PORT}/api/health`);
-  // Warm one connection and the shop ID once, without blocking health checks.
-  // No periodic keep-awake queries or cached authentication are introduced.
-  void getShopId().catch((error) => logError("Database startup warm-up failed", error));
+  // Warm NeonDB pool with SELECT 1 (retried) then cache the shop ID, without blocking health checks.
+  void warmUpDatabase()
+    .then(() => getShopId())
+    .catch((error) => logError("Database startup warm-up failed", error));
 });
 
 let stopping = false;

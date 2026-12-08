@@ -5,9 +5,14 @@ import {
   getCustomerById,
   createCustomer,
   updateCustomer,
+  checkCustomerIdentityMatch,
 } from "../services/customerService";
 
-import { customerSearchSchema, customerIdSchema } from "../validators/customerValidator";
+import {
+  customerSearchSchema,
+  customerIdSchema,
+  customerIdentityMatchQuerySchema,
+} from "../validators/customerValidator";
 
 import { createCustomerSchema, updateCustomerSchema } from "../validators/customerWriteValidator";
 
@@ -25,13 +30,36 @@ export async function listCustomers(req: Request, res: Response) {
     return;
   }
 
-  const { phone, name } = result.data;
-  const customers = await searchCustomers(phone, name);
+  const { phone, name, page = 1, limit = 50 } = result.data;
+  const { customers, totalCount } = await searchCustomers(phone, name, page, limit);
 
   res.status(200).json({
     success: true,
     count: customers.length,
+    totalCount,
+    page,
+    limit,
+    syncedAt: new Date().toISOString(),
     data: customers,
+  });
+}
+
+// GET /api/customers/identity-match
+// Preview whether (firstName + phone) matches an existing person or family member.
+export async function identityMatch(req: Request, res: Response) {
+  const result = customerIdentityMatchQuerySchema.safeParse(req.query);
+  if (!result.success) {
+    res.status(400).json({
+      success: false,
+      message: "Invalid identity check parameters.",
+    });
+    return;
+  }
+
+  const match = await checkCustomerIdentityMatch(result.data.phone, result.data.name);
+  res.status(200).json({
+    success: true,
+    data: match,
   });
 }
 
@@ -82,9 +110,12 @@ export async function addCustomer(req: Request, res: Response) {
 
   const customer = await createCustomer(result.data);
 
-  res.status(201).json({
+  res.status(customer.merged ? 200 : 201).json({
     success: true,
-    message: "Customer created successfully.",
+    merged: customer.merged,
+    message: customer.merged
+      ? "Existing customer profile updated and new visit added."
+      : "Customer created successfully.",
     data: customer,
   });
 }

@@ -41,7 +41,8 @@ export default function NetworkStatusBanner() {
           icon={<WifiOffOutlined fontSize="small" />}
           sx={{ borderRadius: 0, py: 0.5, justifyContent: "center" }}
         >
-          You are offline. Your login session is safe — reconnecting automatically when network returns.
+          You are offline. Your login session is safe — reconnecting automatically when network
+          returns.
         </Alert>
       </Collapse>
       <Collapse in={online && showReconnected}>

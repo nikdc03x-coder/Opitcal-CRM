@@ -79,9 +79,32 @@ async function readResponse<T>(response: Response): Promise<T> {
   return result.data as T;
 }
 
+export type CustomerIdentityMatchResult = {
+  normalizedPhone: string | null;
+  normalizedFirstName: string;
+  samePerson: { id: string; name: string; mobNumber: string | null } | null;
+  familyMatches: Array<{ id: string; name: string; mobNumber: string | null }>;
+};
+
+export async function checkCustomerIdentityMatch(
+  name: string,
+  phone: string,
+  signal?: AbortSignal,
+): Promise<CustomerIdentityMatchResult> {
+  const params = new URLSearchParams();
+  if (name.trim()) params.set("name", name.trim());
+  if (phone.trim()) params.set("phone", phone.trim());
+  const response = await apiFetch(`/api/customers/identity-match?${params.toString()}`, {
+    signal,
+  });
+  return readResponse<CustomerIdentityMatchResult>(response);
+}
+
 // Vite forwards /api requests to the Express server.
 // No hardcoded backend address is required.
-export async function createCustomer(payload: CustomerPayload): Promise<CreatedCustomer> {
+export async function createCustomer(
+  payload: CustomerPayload,
+): Promise<CreatedCustomer & { merged?: boolean }> {
   const response = await apiFetch("/api/customers", {
     method: "POST",
     headers: {
@@ -90,22 +113,34 @@ export async function createCustomer(payload: CustomerPayload): Promise<CreatedC
     body: JSON.stringify(payload),
   });
 
-  const customer = await readResponse<CreatedCustomer>(response);
+  const result = await response.json().catch(() => null);
+  if (!response.ok || !result?.success) {
+    throw new Error(result?.message || `Request failed (${response.status}). Please try again.`);
+  }
+
+  const customer = result.data as CreatedCustomer | undefined;
 
   // Confirm the backend returned a unique customer ID.
   if (!customer?.id) {
     throw new Error("Customer was saved, but the server did not return a customer ID.");
   }
 
-  return customer;
+  return { ...customer, merged: Boolean(result.merged) };
 }
 
-// Search using a name or partial mobile number.
-// Customer records are always identified by UUID.
-export async function searchCustomers(
+export type CustomerSearchResult = {
+  data: CustomerSummary[];
+  totalCount: number;
+  syncedAt?: string;
+};
+
+// Search using a name or partial mobile number, returning pagination metadata.
+export async function searchCustomersWithMeta(
   search: string,
   signal?: AbortSignal,
-): Promise<CustomerSummary[]> {
+  page = 1,
+  limit = 50,
+): Promise<CustomerSearchResult> {
   const value = search.trim();
 
   const params = new URLSearchParams();
@@ -117,6 +152,8 @@ export async function searchCustomers(
       params.set("name", value);
     }
   }
+  if (page > 1) params.set("page", String(page));
+  if (limit !== 50) params.set("limit", String(limit));
 
   const query = params.toString();
 
@@ -124,7 +161,26 @@ export async function searchCustomers(
     signal,
   });
 
-  return readResponse<CustomerSummary[]>(response);
+  const result = await response.json().catch(() => null);
+  if (!response.ok || !result?.success) {
+    throw new Error(result?.message || `Request failed (${response.status}). Please try again.`);
+  }
+
+  return {
+    data: (result.data ?? []) as CustomerSummary[],
+    totalCount: typeof result.totalCount === "number" ? result.totalCount : (result.count ?? 0),
+    syncedAt: typeof result.syncedAt === "string" ? result.syncedAt : undefined,
+  };
+}
+
+// Search using a name or partial mobile number.
+// Customer records are always identified by UUID.
+export async function searchCustomers(
+  search: string,
+  signal?: AbortSignal,
+): Promise<CustomerSummary[]> {
+  const result = await searchCustomersWithMeta(search, signal);
+  return result.data;
 }
 
 // Retrieve the selected customer by unique ID,

@@ -99,7 +99,9 @@ test("Scenario 9: Popup blocker safe target window navigation when targetWindow 
 
   openCustomerWhatsApp("9823456789", "Test bill message", fakeWindow as unknown as Window);
 
-  assert.ok(fakeWindow.location.href.startsWith("https://api.whatsapp.com/send/?phone=919823456789&text="));
+  assert.ok(
+    fakeWindow.location.href.startsWith("https://api.whatsapp.com/send/?phone=919823456789&text="),
+  );
   assert.ok(fakeWindow.location.href.includes(encodeURIComponent("Test bill message")));
 });
 

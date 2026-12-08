@@ -46,7 +46,7 @@ export async function listFrames(filters: CatalogListInput) {
         : {}),
     },
     orderBy: [{ brand: "asc" }, { model: "asc" }],
-    take: 100,
+    take: 250,
   });
 }
 
@@ -101,7 +101,7 @@ export async function listLenses(filters: CatalogListInput) {
         : {}),
     },
     orderBy: [{ company: "asc" }, { lensName: "asc" }],
-    take: 100,
+    take: 250,
   });
 }
 

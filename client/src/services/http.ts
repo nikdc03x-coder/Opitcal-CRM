@@ -9,7 +9,8 @@ export class ApiError extends Error {
   }
 }
 
-const GET_RETRY_DELAYS_MS = [500, 1500];
+const GET_RETRY_DELAYS_MS = [500, 1200, 2000];
+const RETRYABLE_GET_STATUSES = new Set([502, 503, 504]);
 
 function wait(ms: number, signal?: AbortSignal | null): Promise<void> {
   return new Promise((resolve, reject) => {
@@ -31,8 +32,8 @@ function wait(ms: number, signal?: AbortSignal | null): Promise<void> {
 
 // All application requests use the same origin and the browser's HttpOnly cookie.
 // Tokens never pass through JavaScript or browser storage.
-// Idempotent GET/HEAD requests retry briefly on transient mobile network drops
-// without ever triggering a logout.
+// Idempotent GET/HEAD requests retry briefly on transient network drops and HTTP 502/503/504
+// (e.g. dev backend booting or NeonDB cold-start) without ever triggering a logout.
 export async function apiFetch(path: string, options: RequestInit = {}): Promise<Response> {
   const method = (options.method ?? "GET").toUpperCase();
   const canRetry = method === "GET" || method === "HEAD";
@@ -47,6 +48,10 @@ export async function apiFetch(path: string, options: RequestInit = {}): Promise
         credentials: "include",
         cache: "no-store",
       });
+      if (RETRYABLE_GET_STATUSES.has(response.status) && canRetry && attempt < maxAttempts - 1) {
+        await wait(GET_RETRY_DELAYS_MS[attempt], options.signal);
+        continue;
+      }
       if (response.status === 401 && typeof window !== "undefined") {
         window.dispatchEvent(new Event(SESSION_EXPIRED_EVENT));
       }

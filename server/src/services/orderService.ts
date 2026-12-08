@@ -36,31 +36,31 @@ function createOrderNumber(): string {
 export async function createOrder(input: CreateOrderInput) {
   const shopId = await getShopId();
 
-  // Only active customers belonging to this shop are eligible.
-  const customer = await prisma.customer.findFirst({
-    where: {
-      id: input.customerId,
-      shopId,
-      isActive: true,
-      deletedAt: null,
-    },
-    select: { id: true },
-  });
+  // Verify customer ownership and purchase eligibility in parallel.
+  const [customer, purchase] = await Promise.all([
+    prisma.customer.findFirst({
+      where: {
+        id: input.customerId,
+        shopId,
+        isActive: true,
+        deletedAt: null,
+      },
+      select: { id: true },
+    }),
+    prisma.customerRecord.findFirst({
+      where: {
+        id: input.purchaseRecordId,
+        customerId: input.customerId,
+        deletionGroupId: null,
+        deletedAt: null,
+      },
+      select: { id: true },
+    }),
+  ]);
 
   if (!customer) {
     throw new OrderInputError("Customer not found.", 404);
   }
-
-  // Verify that the purchase belongs to this customer.
-  const purchase = await prisma.customerRecord.findFirst({
-    where: {
-      id: input.purchaseRecordId,
-      customerId: input.customerId,
-      deletionGroupId: null,
-      deletedAt: null,
-    },
-    select: { id: true },
-  });
 
   if (!purchase) {
     throw new OrderInputError("The selected purchase does not belong to this customer.", 400);

@@ -5,7 +5,6 @@ import {
   googleLogin,
   login,
   logout,
-  verifyTwoFactor,
 } from "../controllers/authController";
 import { requireTrustedOrigin } from "../middleware/auth";
 import { loginLimiter } from "../middleware/loginLimiter";
@@ -19,7 +18,6 @@ router.use(requireTrustedOrigin);
 router.get("/config", authConfig);
 router.post("/google", loginLimiter, googleLogin);
 router.post("/login", loginLimiter, login);
-router.post("/login/verify-2fa", loginLimiter, verifyTwoFactor);
 router.get("/me", currentAdmin);
 router.post("/logout", logout);
 

@@ -7,6 +7,7 @@ export const analyticsPresets = [
   "today",
   "yesterday",
   "last7",
+  "week",
   "month",
   "lastMonth",
   "quarter",
@@ -121,6 +122,14 @@ export function reportingPeriod(
     case "last7":
       from = shifted(today, -6);
       break;
+    case "week": {
+      // Current IST calendar week: Monday -> Sunday
+      const dow = new Date(`${today}T00:00:00Z`).getUTCDay(); // 0=Sun, 1=Mon..6=Sat
+      const daysSinceMonday = dow === 0 ? 6 : dow - 1;
+      from = shifted(today, -daysSinceMonday);
+      to = shifted(from, 6);
+      break;
+    }
     case "month":
       from = `${today.slice(0, 7)}-01`;
       break;

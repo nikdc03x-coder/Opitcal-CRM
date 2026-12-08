@@ -262,6 +262,53 @@ export default function OrdersPage() {
     }
   }
 
+  function applyStatusCountsDelta(
+    previous: OrderCounts | null,
+    fromStatus: OrderStatus,
+    toStatus: OrderStatus | null,
+    wasOverdue: boolean,
+  ): OrderCounts | null {
+    if (!previous) return previous;
+    const keyMap: Record<OrderStatus, keyof Pick<OrderCounts, "placed" | "processing" | "ready" | "delivered" | "cancelled">> = {
+      PLACED: "placed",
+      PROCESSING: "processing",
+      READY: "ready",
+      DELIVERED: "delivered",
+      CANCELLED: "cancelled",
+    };
+    const next = { ...previous };
+    const fromKey = keyMap[fromStatus];
+    next[fromKey] = Math.max(0, next[fromKey] - 1);
+    if (toStatus) {
+      const toKey = keyMap[toStatus];
+      next[toKey] = next[toKey] + 1;
+    }
+    next.active = next.placed + next.processing + next.ready;
+    if (wasOverdue && (toStatus === null || toStatus === "DELIVERED" || toStatus === "CANCELLED")) {
+      next.overdue = Math.max(0, next.overdue - 1);
+    }
+    return next;
+  }
+
+  function applyOrderInPlace(order: OrderListItem, nextStatus: OrderStatus) {
+    const overdue = isOverdue(order, todayInIndia());
+    setCounts((prev) => applyStatusCountsDelta(prev, order.status, nextStatus, overdue));
+    setResult((prev) => {
+      if (!prev) return prev;
+      const matchesFilter =
+        filter === "ALL" ||
+        (filter === "ACTIVE" && (nextStatus === "PLACED" || nextStatus === "PROCESSING" || nextStatus === "READY")) ||
+        (filter === "OVERDUE" && overdue && nextStatus !== "DELIVERED" && nextStatus !== "CANCELLED") ||
+        filter === nextStatus;
+
+      const updatedOrders = matchesFilter
+        ? prev.orders.map((item) => (item.id === order.id ? { ...item, status: nextStatus } : item))
+        : prev.orders.filter((item) => item.id !== order.id);
+
+      return { ...prev, orders: updatedOrders };
+    });
+  }
+
   async function advanceOrder(order: OrderListItem, status: OrderStatus) {
     if (updating.current) return;
 
@@ -284,8 +331,7 @@ export default function OrdersPage() {
       });
 
       setMessage(`${order.orderNumber} is now ${orderStatusLabels[status]}.`);
-
-      refresh();
+      applyOrderInPlace(order, status);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not update order status.");
     } finally {
@@ -312,7 +358,7 @@ export default function OrdersPage() {
 
       setConfirmDelivery(null);
       setMessage(`${order.orderNumber} marked as delivered.`);
-      refresh();
+      applyOrderInPlace(order, "DELIVERED");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not mark the order as delivered.");
       setConfirmDelivery(null);
@@ -338,11 +384,21 @@ export default function OrdersPage() {
     setMessage("");
     try {
       await removeTrackingOrder(order.id);
+      const overdue = isOverdue(order, todayInIndia());
       setConfirmRemoval(null);
       setSelectedOrderId((current) => (current === order.id ? null : current));
       setError("");
       setMessage(`${order.orderNumber} removed. The customer and purchase have been kept.`);
-      refresh();
+      setCounts((prev) => applyStatusCountsDelta(prev, order.status, null, overdue));
+      setResult((prev) =>
+        prev
+          ? {
+              ...prev,
+              orders: prev.orders.filter((item) => item.id !== order.id),
+              total: Math.max(0, prev.total - 1),
+            }
+          : prev,
+      );
     } catch (err) {
       setRemoveError(err instanceof Error ? err.message : "Could not remove this order.");
     } finally {

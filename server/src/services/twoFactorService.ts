@@ -55,7 +55,10 @@ export async function createTwoFactorChallenge(adminId: number, email: string) {
   };
 }
 
-export function verifyTwoFactorChallenge(challengeId: string, code: string): {
+export function verifyTwoFactorChallenge(
+  challengeId: string,
+  code: string,
+): {
   adminId: number;
   email: string;
 } {

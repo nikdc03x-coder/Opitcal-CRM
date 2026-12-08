@@ -1,8 +1,8 @@
 /**
  * Optical CRM — Restricted 3-User Login
  *
- * Primary: Seamless Google Sign-In (One-Tap / Google Identity Services)
- * Fallback: Whitelisted Email/Username + Password + 6-Digit Email 2FA OTP
+ * Primary: Seamless Google OAuth Sign-In (Google Identity Services)
+ * Secondary: Admin Username or Email + Password (linked to the same allowlisted account)
  */
 
 import { useEffect, useRef, useState } from "react";
@@ -26,20 +26,16 @@ import {
   Typography,
 } from "@mui/material";
 
-import VisibilityOutlined from "@mui/icons-material/VisibilityOutlined";
-import VisibilityOffOutlined from "@mui/icons-material/VisibilityOffOutlined";
-import LockOutlined from "@mui/icons-material/LockOutlined";
-import VerifiedUserOutlined from "@mui/icons-material/VerifiedUserOutlined";
+import BlockOutlined from "@mui/icons-material/BlockOutlined";
 import DarkModeOutlined from "@mui/icons-material/DarkModeOutlined";
 import LightModeOutlined from "@mui/icons-material/LightModeOutlined";
+import VerifiedUserOutlined from "@mui/icons-material/VerifiedUserOutlined";
+import brandLogo from "../assets/ho-crm-logo.png";
+import VisibilityOffOutlined from "@mui/icons-material/VisibilityOffOutlined";
+import VisibilityOutlined from "@mui/icons-material/VisibilityOutlined";
 
 import { useColorMode } from "../theme/colorMode";
-import {
-  getAuthConfig,
-  loginAdmin,
-  loginWithGoogle,
-  verifyTwoFactorLogin,
-} from "../services/authApi";
+import { getAuthConfig, loginAdmin, loginWithGoogle } from "../services/authApi";
 import { loginDestination } from "../utils/loginDestination";
 
 declare global {
@@ -69,6 +65,18 @@ declare global {
   }
 }
 
+function normalizeGoogleClientId(value: string | null | undefined): string | null {
+  const trimmed = value?.trim();
+  if (
+    !trimmed ||
+    trimmed.includes("YOUR_GOOGLE_CLIENT_ID") ||
+    !trimmed.endsWith(".apps.googleusercontent.com")
+  ) {
+    return null;
+  }
+  return trimmed;
+}
+
 export default function LoginPage() {
   const navigate = useNavigate();
   const location = useLocation();
@@ -76,7 +84,7 @@ export default function LoginPage() {
 
   const googleBtnRef = useRef<HTMLDivElement | null>(null);
   const [googleClientId, setGoogleClientId] = useState<string | null>(
-    import.meta.env.VITE_GOOGLE_CLIENT_ID || null,
+    normalizeGoogleClientId(import.meta.env.VITE_GOOGLE_CLIENT_ID),
   );
   const [googleLoading, setGoogleLoading] = useState(false);
 
@@ -84,22 +92,18 @@ export default function LoginPage() {
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
 
-  // Fallback 2FA state
-  const [challengeId, setChallengeId] = useState<string | null>(null);
-  const [maskedEmail, setMaskedEmail] = useState("");
-  const [otpCode, setOtpCode] = useState("");
-
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
-  const [info, setInfo] = useState("");
+  const [accessDeniedMessage, setAccessDeniedMessage] = useState("");
 
   useEffect(() => {
     let active = true;
     getAuthConfig()
       .then((cfg) => {
         if (!active) return;
-        if (cfg.googleClientId) {
-          setGoogleClientId(cfg.googleClientId);
+        const resolved = normalizeGoogleClientId(cfg.googleClientId);
+        if (resolved) {
+          setGoogleClientId(resolved);
         }
       })
       .catch(() => {
@@ -111,18 +115,26 @@ export default function LoginPage() {
   }, []);
 
   useEffect(() => {
-    if (!googleClientId || !googleBtnRef.current) return;
+    if (!googleClientId || !googleBtnRef.current || accessDeniedMessage) return;
 
     const handleCredential = async (response: { credential?: string }) => {
       if (!response.credential) return;
       setGoogleLoading(true);
       setError("");
-      setInfo("");
+      setAccessDeniedMessage("");
       try {
         await loginWithGoogle(response.credential);
         navigate(loginDestination(location.state?.from), { replace: true });
       } catch (caught) {
-        setError(caught instanceof Error ? caught.message : "Google sign-in failed.");
+        const msg = caught instanceof Error ? caught.message : "Google sign-in failed.";
+        if (
+          msg.toLowerCase().includes("access denied") ||
+          msg.toLowerCase().includes("not authorized")
+        ) {
+          setAccessDeniedMessage(msg);
+        } else {
+          setError(msg);
+        }
       } finally {
         setGoogleLoading(false);
       }
@@ -166,54 +178,31 @@ export default function LoginPage() {
     return () => {
       script?.removeEventListener("load", renderGoogleButton);
     };
-  }, [googleClientId, mode, navigate, location.state?.from]);
+  }, [googleClientId, mode, navigate, location.state?.from, accessDeniedMessage]);
 
   async function handleLogin(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (loading) return;
 
     if (!username.trim() || !password) {
-      setError("Enter your whitelisted email/username and password.");
+      setError("Enter your authorized username/email and password.");
       return;
     }
 
     setLoading(true);
     setError("");
-    setInfo("");
+    setAccessDeniedMessage("");
 
     try {
-      const res = await loginAdmin(username.trim(), password);
-      if (res.requiresTwoFactor && res.challengeId) {
-        setChallengeId(res.challengeId);
-        setMaskedEmail(res.maskedEmail || "your email");
-        setInfo(res.message || "Enter the 6-digit verification code sent to your Gmail.");
-        return;
+      await loginAdmin(username.trim(), password);
+      navigate(loginDestination(location.state?.from), { replace: true });
+    } catch (caught) {
+      const msg = caught instanceof Error ? caught.message : "Unable to log in. Please try again.";
+      if (msg.toLowerCase().includes("access denied")) {
+        setAccessDeniedMessage(msg);
+      } else {
+        setError(msg);
       }
-      navigate(loginDestination(location.state?.from), { replace: true });
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "Unable to log in. Please try again.");
-    } finally {
-      setLoading(false);
-    }
-  }
-
-  async function handleVerifyOtp(event: React.FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (loading || !challengeId) return;
-
-    if (!/^\d{6}$/.test(otpCode.trim())) {
-      setError("Enter the 6-digit verification code.");
-      return;
-    }
-
-    setLoading(true);
-    setError("");
-
-    try {
-      await verifyTwoFactorLogin(challengeId, otpCode.trim());
-      navigate(loginDestination(location.state?.from), { replace: true });
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "Verification failed. Please try again.");
     } finally {
       setLoading(false);
     }
@@ -258,39 +247,69 @@ export default function LoginPage() {
 
       <Card variant="outlined" sx={{ width: "100%", maxWidth: 420, borderRadius: 3 }}>
         <CardContent sx={{ p: { xs: 2.5, sm: 3.5 } }}>
-          <Stack spacing={2.5}>
-            <Stack spacing={1} sx={{ alignItems: "center", textAlign: "center" }}>
+          {accessDeniedMessage ? (
+            <Stack spacing={2.5} sx={{ alignItems: "center", textAlign: "center", py: 1 }}>
               <Box
                 sx={{
-                  width: 48,
-                  height: 48,
-                  borderRadius: 2.5,
-                  bgcolor: "primary.main",
-                  color: "primary.contrastText",
+                  width: 56,
+                  height: 56,
+                  borderRadius: 3,
+                  bgcolor: "error.main",
+                  color: "error.contrastText",
                   display: "grid",
                   placeItems: "center",
                 }}
               >
-                <LockOutlined />
+                <BlockOutlined fontSize="large" />
               </Box>
-              <Typography variant="h5" sx={{ fontWeight: 800 }}>
-                Harshu Opticals CRM
+              <Typography variant="h5" sx={{ fontWeight: 800, color: "error.main" }}>
+                Access Denied: Unauthorized Account
               </Typography>
-              <Chip
-                size="small"
-                icon={<VerifiedUserOutlined fontSize="small" />}
-                label="Authorized Staff Only"
-                color="primary"
-                variant="outlined"
-                sx={{ fontWeight: 650 }}
-              />
+              <Typography variant="body2" color="text.secondary">
+                {accessDeniedMessage}
+              </Typography>
+              <Button
+                variant="contained"
+                onClick={() => {
+                  setAccessDeniedMessage("");
+                  setError("");
+                }}
+                sx={{ minHeight: 44, fontWeight: 700 }}
+              >
+                Try Another Account
+              </Button>
             </Stack>
+          ) : (
+            <Stack spacing={2.5}>
+              <Stack spacing={1} sx={{ alignItems: "center", textAlign: "center" }}>
+                <Box
+                  component="img"
+                  src={brandLogo}
+                  alt="Harshu Opticals CRM"
+                  sx={{
+                    width: 64,
+                    height: 64,
+                    borderRadius: 3,
+                    objectFit: "contain",
+                    boxShadow: 2,
+                  }}
+                />
+                <Typography variant="h5" sx={{ fontWeight: 800 }}>
+                  Harshu Opticals CRM
+                </Typography>
+                <Chip
+                  size="small"
+                  icon={<VerifiedUserOutlined fontSize="small" />}
+                  label="Authorized Staff Only"
+                  color="primary"
+                  variant="outlined"
+                  sx={{ fontWeight: 650 }}
+                />
+              </Stack>
 
-            {error && <Alert severity="error">{error}</Alert>}
-            {info && <Alert severity="info">{info}</Alert>}
+              {error && <Alert severity="error">{error}</Alert>}
 
-            {/* Primary: Seamless Google OAuth */}
-            {!challengeId && (
+              {/* Primary: Google OAuth */}
               <Stack spacing={1.25} sx={{ alignItems: "center" }}>
                 {googleClientId ? (
                   <>
@@ -304,74 +323,30 @@ export default function LoginPage() {
                       }}
                     />
                     {googleLoading && <CircularProgress size={22} />}
-                    <Typography variant="caption" color="text.secondary" sx={{ textAlign: "center" }}>
-                      Recommended: Instant access with your authorized Google account (no 2FA needed).
+                    <Typography
+                      variant="caption"
+                      color="text.secondary"
+                      sx={{ textAlign: "center" }}
+                    >
+                      Sign in with your authorized Google account.
                     </Typography>
                   </>
                 ) : (
                   <Alert severity="info" sx={{ width: "100%" }}>
-                    Google Sign-In activates automatically once <code>GOOGLE_CLIENT_ID</code> is set in server environment.
+                    Google Sign-In activates automatically once <code>GOOGLE_CLIENT_ID</code> is
+                    configured.
                   </Alert>
                 )}
               </Stack>
-            )}
 
-            {!challengeId && <Divider>or fallback with password + 2FA</Divider>}
+              <Divider>or sign in with password</Divider>
 
-            {/* Fallback: Email/Username + Password OR 2FA Verification */}
-            {challengeId ? (
-              <Box component="form" onSubmit={handleVerifyOtp} noValidate>
-                <Stack spacing={2}>
-                  <Typography variant="body2" color="text.secondary">
-                    Enter the 6-digit verification code sent to <strong>{maskedEmail}</strong>.
-                  </Typography>
-                  <TextField
-                    fullWidth
-                    label="6-Digit Verification Code"
-                    value={otpCode}
-                    onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
-                    disabled={loading}
-                    autoFocus
-                    slotProps={{
-                      htmlInput: {
-                        inputMode: "numeric",
-                        pattern: "[0-9]*",
-                        maxLength: 6,
-                        style: { textAlign: "center", letterSpacing: "0.35em", fontWeight: 700 },
-                      },
-                    }}
-                  />
-                  <Button
-                    type="submit"
-                    variant="contained"
-                    size="large"
-                    disabled={loading}
-                    sx={{ minHeight: 44, fontWeight: 700 }}
-                  >
-                    {loading ? <CircularProgress size={22} color="inherit" /> : "Verify & Sign In"}
-                  </Button>
-                  <Button
-                    type="button"
-                    variant="text"
-                    size="small"
-                    disabled={loading}
-                    onClick={() => {
-                      setChallengeId(null);
-                      setOtpCode("");
-                      setInfo("");
-                      setError("");
-                    }}
-                  >
-                    Back to Sign In
-                  </Button>
-                </Stack>
-              </Box>
-            ) : (
+              {/* Secondary: Admin Username / Email + Password */}
               <Box component="form" onSubmit={handleLogin} noValidate>
                 <Stack spacing={2}>
                   <TextField
                     fullWidth
-                    label="Email or Username"
+                    label="Username or Email"
                     value={username}
                     onChange={(e) => setUsername(e.target.value)}
                     disabled={loading}
@@ -408,11 +383,7 @@ export default function LoginPage() {
                     disabled={loading}
                     sx={{ minHeight: 44, fontWeight: 700 }}
                   >
-                    {loading ? (
-                      <CircularProgress size={22} color="inherit" />
-                    ) : (
-                      "Continue with Password + 2FA"
-                    )}
+                    {loading ? <CircularProgress size={22} color="inherit" /> : "Sign In"}
                   </Button>
                   <Box sx={{ textAlign: "center" }}>
                     <Link component={RouterLink} to="/forgot-password" variant="body2">
@@ -421,8 +392,8 @@ export default function LoginPage() {
                   </Box>
                 </Stack>
               </Box>
-            )}
-          </Stack>
+            </Stack>
+          )}
         </CardContent>
       </Card>
     </Box>

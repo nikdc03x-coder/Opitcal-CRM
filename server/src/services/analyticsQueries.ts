@@ -78,7 +78,9 @@ export function summaryFor(cte: Prisma.Sql): Promise<AnalyticsSummary> {
   return queryObject(
     cte,
     Prisma.sql`
-    SELECT COUNT(*)::int AS purchases, COALESCE(SUM(mrp), 0)::text AS value,
+    SELECT COUNT(*)::int AS purchases,
+      COALESCE(SUM(CASE WHEN has_frame AND has_lens THEN 2 ELSE 1 END), 0)::int AS "itemsSold",
+      COALESCE(SUM(mrp), 0)::text AS value,
       COUNT(DISTINCT customer_id)::int AS customers, COALESCE(ROUND(AVG(mrp), 2), 0)::text AS average,
       COALESCE(MAX(mrp), 0)::text AS highest,
       COUNT(*) FILTER (WHERE has_frame)::int AS frames, COUNT(*) FILTER (WHERE has_lens)::int AS lenses,

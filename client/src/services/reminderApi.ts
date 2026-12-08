@@ -1,19 +1,41 @@
 import { apiFetch, ApiError } from "./http";
 
 export interface ReminderDashboardData {
-  mode: "DISABLED" | "MANUAL_FREE" | "META_TEST";
+  mode: "DISABLED" | "MANUAL_FREE" | "META_TEST" | "META_LIVE";
   optOutKeywords: string;
   allowedTestRecipients: string[];
+  shortLinksConfig?: {
+    baseUrl: string;
+    isLocalhost: boolean;
+    reviewLink: string;
+    instaLink: string;
+  };
+  metaConfig?: {
+    isConfigured: boolean;
+    apiVersion: string;
+    envMode: "TEST" | "LIVE";
+    defaultTemplateName: string | null;
+  };
   stats: {
     totalEligible: number;
     due: number;
+    overdue?: number;
+    dueToday?: number;
     upcoming: number;
+    upcoming7d?: number;
+    upcoming30d?: number;
     confirmedSent: number;
     paused: number;
     cancelled: number;
     completed: number;
     failedOrUnresolved: number;
+    stepCounts?: {
+      step1: number;
+      step2: number;
+      step3: number;
+    };
   };
+  syncedAt?: string;
   templates: Array<{
     id: string;
     stepNumber: number;
@@ -29,6 +51,7 @@ export interface DueReminderItem {
   sequenceId: string;
   stepNumber: number;
   scheduledFor: string;
+  bucket?: "OVERDUE" | "DUE_TODAY" | "UPCOMING_7D" | "UPCOMING_30D" | "UPCOMING_LATER";
   customerId: string;
   customerName: string;
   mobNumber: string | null;
@@ -47,11 +70,14 @@ export interface ReminderHistoryItem {
   stepNumber: number;
   status: "PENDING" | "ACCEPTED" | "SENT" | "DELIVERED" | "FAILED" | "CANCELLED";
   channel: string | null;
+  mode?: "MANUAL" | "META_TEST" | "META_LIVE";
   scheduledFor: string;
   sentAt: string | null;
   deliveredAt: string | null;
   failedAt: string | null;
   failureReason: string | null;
+  metaErrorCode?: number | null;
+  nextCheckupDate?: string | null;
   recipientPhone: string;
   messageContent: string;
   manualConfirmedBy: string | null;
@@ -96,6 +122,24 @@ export interface ReminderSequenceItem {
     messageContent: string;
     manualConfirmedBy: string | null;
   }>;
+}
+
+export interface ShortLinkItem {
+  id: string;
+  shopId: string;
+  slug: string;
+  title: string;
+  targetUrl: string;
+  shortUrl: string;
+  clickCount: number;
+  isActive: boolean;
+  updatedAt: string;
+}
+
+export interface ShortLinksResponse {
+  baseUrl: string;
+  isLocalhost: boolean;
+  links: ShortLinkItem[];
 }
 
 interface ApiResponse<T> {
@@ -144,17 +188,42 @@ export async function syncReminders(): Promise<{
 export async function confirmManualSend(
   attemptId: string,
   customMessage?: string,
-): Promise<{ success: boolean }> {
+  nextCheckupDate?: string,
+): Promise<{
+  success: boolean;
+  data?: {
+    attemptId: string;
+    currentStep: number;
+    nextStep: number | null;
+    nextScheduledFor: string | null;
+    completed: boolean;
+    nextCheckupDate: string | null;
+  };
+}> {
   const res = await apiFetch("/api/reminders/confirm-manual", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ attemptId, customMessage }),
+    body: JSON.stringify({
+      attemptId,
+      customMessage,
+      ...(nextCheckupDate ? { nextCheckupDate } : {}),
+    }),
   });
   if (!res.ok) {
     const errData = (await res.json().catch(() => ({}))) as { message?: string };
     throw new ApiError(errData.message || "Failed to confirm manual send", res.status);
   }
-  return (await res.json()) as { success: boolean };
+  return (await res.json()) as {
+    success: boolean;
+    data?: {
+      attemptId: string;
+      currentStep: number;
+      nextStep: number | null;
+      nextScheduledFor: string | null;
+      completed: boolean;
+      nextCheckupDate: string | null;
+    };
+  };
 }
 
 export async function sendMetaTestApi(
@@ -162,7 +231,13 @@ export async function sendMetaTestApi(
   customMessage?: string,
 ): Promise<{
   success: boolean;
-  data?: { recipientPhone: string; messageId?: string; error?: string };
+  data?: {
+    recipientPhone: string;
+    messageId?: string;
+    mode?: "META_TEST" | "META_LIVE";
+    errorCode?: number;
+    error?: string;
+  };
 }> {
   const res = await apiFetch("/api/reminders/send-test", {
     method: "POST",
@@ -171,11 +246,54 @@ export async function sendMetaTestApi(
   });
   const data = (await res.json().catch(() => ({}))) as {
     success: boolean;
-    data?: { recipientPhone: string; messageId?: string; error?: string };
+    data?: {
+      recipientPhone: string;
+      messageId?: string;
+      mode?: "META_TEST" | "META_LIVE";
+      errorCode?: number;
+      error?: string;
+    };
     message?: string;
   };
   if (!res.ok) {
-    throw new ApiError(data.message || "Failed to send Meta Cloud API test message", res.status);
+    throw new ApiError(data.message || "Failed to send via Meta Cloud API", res.status);
+  }
+  return data;
+}
+
+export async function sendDirectMetaTestApi(
+  recipientPhone?: string,
+  templateName?: string,
+): Promise<{
+  success: boolean;
+  data?: {
+    httpStatus?: number;
+    messageId?: string;
+    recipientPhone: string;
+    templateUsed: string;
+    errorCode?: number;
+    error?: string;
+  };
+}> {
+  const res = await apiFetch("/api/reminders/send-test-direct", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ recipientPhone, templateName }),
+  });
+  const data = (await res.json().catch(() => ({}))) as {
+    success: boolean;
+    data?: {
+      httpStatus?: number;
+      messageId?: string;
+      recipientPhone: string;
+      templateUsed: string;
+      errorCode?: number;
+      error?: string;
+    };
+    message?: string;
+  };
+  if (!res.ok) {
+    throw new ApiError(data.message || "Failed to send direct test reminder", res.status);
   }
   return data;
 }
@@ -196,6 +314,36 @@ export async function cancelReminderSequence(sequenceId: string): Promise<{ succ
   const res = await apiFetch(`/api/reminders/sequences/${sequenceId}/cancel`, { method: "POST" });
   if (!res.ok) throw new ApiError("Failed to cancel reminder sequence", res.status);
   return (await res.json()) as { success: boolean };
+}
+
+export async function completeReminderSequence(sequenceId: string): Promise<{ success: boolean }> {
+  const res = await apiFetch(`/api/reminders/sequences/${sequenceId}/complete`, { method: "POST" });
+  if (!res.ok) throw new ApiError("Failed to complete reminder sequence", res.status);
+  return (await res.json()) as { success: boolean };
+}
+
+export async function fetchShortLinks(): Promise<ShortLinksResponse> {
+  const res = await apiFetch("/api/reminders/short-links");
+  if (!res.ok) throw new ApiError("Failed to load short links", res.status);
+  const data = (await res.json()) as ApiResponse<ShortLinksResponse>;
+  return data.data;
+}
+
+export async function updateShortLink(
+  id: string,
+  updates: Partial<{ slug: string; title: string; targetUrl: string; isActive: boolean }>,
+): Promise<ShortLinkItem> {
+  const res = await apiFetch(`/api/reminders/short-links/${id}`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(updates),
+  });
+  if (!res.ok) {
+    const errData = (await res.json().catch(() => ({}))) as { message?: string };
+    throw new ApiError(errData.message || "Failed to update short link", res.status);
+  }
+  const data = (await res.json()) as ApiResponse<ShortLinkItem>;
+  return data.data;
 }
 
 export async function updateReminderSettings(

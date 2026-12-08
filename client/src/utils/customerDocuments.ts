@@ -10,6 +10,31 @@ import { type CustomerDetails, type CustomerRecord, type Prescription } from "..
 
 const SHOP_NAME = "हर्षु चश्मा घर";
 const SHOP_NAME_ENGLISH = "Harshu Chashma Ghar";
+const BRAND_LOGO_PATH = "/icons/icon-192.png?v=2";
+
+function brandLogoSrc(): string {
+  if (typeof window !== "undefined" && window.location?.origin) {
+    return new URL(BRAND_LOGO_PATH, window.location.origin).href;
+  }
+  return BRAND_LOGO_PATH;
+}
+
+async function waitForImages(root: Document | HTMLElement): Promise<void> {
+  const images = Array.from(root.querySelectorAll("img"));
+  await Promise.all(
+    images.map(
+      (img) =>
+        new Promise<void>((resolve) => {
+          if (img.complete) {
+            resolve();
+            return;
+          }
+          img.addEventListener("load", () => resolve(), { once: true });
+          img.addEventListener("error", () => resolve(), { once: true });
+        }),
+    ),
+  );
+}
 
 type DocumentType = "receipt" | "prescription";
 
@@ -314,12 +339,20 @@ function documentHtml(title: string, customer: CustomerDetails, content: string)
     <div class="customer-document">
       <header class="document-header">
         <div class="brand">
-          <div class="brand-hindi">
-            ${escapeHtml(SHOP_NAME)}
-          </div>
+          <img
+            src="${escapeHtml(brandLogoSrc())}"
+            alt="${escapeHtml(SHOP_NAME_ENGLISH)}"
+            class="brand-logo"
+          />
 
-          <div class="brand-english">
-            ${escapeHtml(SHOP_NAME_ENGLISH)}
+          <div class="brand-text">
+            <div class="brand-hindi">
+              ${escapeHtml(SHOP_NAME)}
+            </div>
+
+            <div class="brand-english">
+              ${escapeHtml(SHOP_NAME_ENGLISH)}
+            </div>
           </div>
         </div>
 
@@ -389,6 +422,21 @@ const documentCss = `
   }
 
   .customer-document .brand {
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 14px;
+  }
+
+  .customer-document .brand-logo {
+    width: 48px;
+    height: 48px;
+    object-fit: contain;
+    border-radius: 8px;
+    flex-shrink: 0;
+  }
+
+  .customer-document .brand-text {
     min-width: 0;
   }
 
@@ -738,8 +786,8 @@ export function printDocument(content: string, title: string): void {
   popup.document.close();
   popup.focus();
 
-  // Allow font loading before opening print settings.
-  void popup.document.fonts.ready
+  // Allow font and brand logo loading before opening print settings.
+  void Promise.all([popup.document.fonts.ready, waitForImages(popup.document)])
     .then(() => {
       if (!popup.closed) popup.print();
     })
@@ -786,8 +834,8 @@ export async function createPdf(content: string): Promise<Blob> {
   document.body.appendChild(wrapper);
 
   try {
-    // Wait until available fonts finish loading.
-    await document.fonts.ready;
+    // Wait until available fonts and brand logo finish loading.
+    await Promise.all([document.fonts.ready, waitForImages(sheet)]);
 
     const documentElement = sheet.querySelector<HTMLElement>(".customer-document");
 

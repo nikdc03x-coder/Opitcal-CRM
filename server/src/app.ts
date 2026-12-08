@@ -14,47 +14,86 @@ import analyticsRoutes from "./routes/analyticsRoutes";
 // New manual spectacle order tracking endpoints.
 import orderRoutes from "./routes/orderRoutes";
 import reminderRoutes from "./routes/reminderRoutes";
+import shortLinkRoutes from "./routes/shortLinkRoutes";
 
 import { requireAdmin } from "./middleware/auth";
 import { errorHandler } from "./middleware/errorHandler";
-import { clientOrigin } from "./config/authConfig";
+import { clientOrigin, isAllowedOrigin } from "./config/authConfig";
 
 // Create and configure the CRM application.
 const app = express();
 app.disable("x-powered-by");
 app.disable("etag");
-const proxyHops = Number(process.env.TRUST_PROXY_HOPS ?? 0);
+const proxyHops = Number(process.env.TRUST_PROXY_HOPS ?? 1);
 if (!Number.isInteger(proxyHops) || proxyHops < 0 || proxyHops > 5)
   throw new Error("TRUST_PROXY_HOPS must be between 0 and 5.");
 app.set("trust proxy", proxyHops);
 
-const clientUrl = clientOrigin();
+// Validate CLIENT_URL eagerly at startup.
+clientOrigin();
 
-// Allow the frontend to send session cookies.
-app.use(
+// Allow the frontend to send session cookies across localhost, LAN, and HTTPS tunnels.
+app.use((req, res, next) => {
+  const forwardedHost = (req.headers["x-forwarded-host"] as string | undefined)
+    ?.split(",")[0]
+    ?.trim();
+  const requestHost = forwardedHost || req.headers.host;
   cors({
     origin: (origin, callback) => {
-      if (
-        !origin ||
-        origin === clientUrl ||
-        (process.env.NODE_ENV !== "production" &&
-          /^http:\/\/(localhost|127\.0\.0\.1):517[3-9]$/.test(origin))
-      ) {
+      if (isAllowedOrigin(origin, requestHost)) {
         callback(null, true);
       } else {
         callback(new Error("CORS blocked"));
       }
     },
     credentials: true,
+  })(req, res, next);
+});
+
+app.use(
+  express.json({
+    limit: "1mb",
+    verify: (req, _res, buf) => {
+      if (req.url?.startsWith("/api/reminders/webhook")) {
+        (req as express.Request & { rawBody?: string }).rawBody = buf.toString("utf8");
+      }
+    },
   }),
 );
-
-app.use(express.json({ limit: "1mb" }));
-app.use("/api", (_req, res, next) => {
-  res.setHeader("Cache-Control", "no-store");
+app.use((_req, res, next) => {
   res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("X-Frame-Options", "DENY");
+  res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
+  res.setHeader("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
+  res.setHeader("X-Robots-Tag", "noindex, nofollow, noarchive");
+  if (process.env.NODE_ENV === "production") {
+    res.setHeader("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
+  }
+  res.setHeader(
+    "Content-Security-Policy",
+    [
+      "default-src 'self'",
+      "script-src 'self' https://accounts.google.com/gsi/client",
+      "style-src 'self' 'unsafe-inline' https://accounts.google.com/gsi/style https://fonts.googleapis.com",
+      "font-src 'self' data: https://fonts.gstatic.com",
+      "img-src 'self' data: blob: https://*.googleusercontent.com",
+      "connect-src 'self' https://accounts.google.com/gsi/ https://oauth2.googleapis.com",
+      "frame-src https://accounts.google.com/gsi/",
+      "frame-ancestors 'none'",
+      "base-uri 'self'",
+      "form-action 'self'",
+    ].join("; "),
+  );
   next();
 });
+
+app.use("/api", (_req, res, next) => {
+  res.setHeader("Cache-Control", "no-store");
+  next();
+});
+
+// Public short-link redirects (/r/:slug) — mounted outside auth & before SPA catch-all
+app.use("/r", shortLinkRoutes);
 
 // Health checks don't require login.
 app.use("/api/health", healthRoutes);

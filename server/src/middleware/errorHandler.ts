@@ -1,7 +1,8 @@
 import { ErrorRequestHandler } from "express";
 import { Prisma } from "../generated/prisma/client";
+import { isTransientDbError } from "../config/database";
 import { HttpError } from "../utils/errors";
-import { logError } from "../utils/logError";
+import { extractErrorCode, logError } from "../utils/logError";
 
 // Handle unexpected server errors in one place.
 // Detailed errors are logged on the server,
@@ -81,16 +82,10 @@ export const errorHandler: ErrorRequestHandler = (error, req, res, next) => {
 
   logError("API request failed", error);
 
-  const dbCode =
-    typeof error === "object" && error !== null
-      ? ((error as any).code ??
-        (error as any).errorCode ??
-        (typeof (error as any).cause === "object" && (error as any).cause !== null
-          ? (error as any).cause.code
-          : undefined))
-      : undefined;
+  const dbCode = extractErrorCode(error);
 
   const isDbUnavailable =
+    isTransientDbError(error) ||
     (typeof dbCode === "string" &&
       [
         "P1000",
@@ -103,11 +98,10 @@ export const errorHandler: ErrorRequestHandler = (error, req, res, next) => {
         "ECONNRESET",
         "ETIMEDOUT",
         "ENOTFOUND",
-      ].includes(dbCode)) ||
-    (error instanceof Error &&
-      /timeout exceeded when trying to connect|connection terminated unexpectedly|connection timeout/i.test(
-        error.message,
-      ));
+        "DB_CONNECT_TIMEOUT",
+        "DB_QUERY_TIMEOUT",
+        "DB_CONN_DROPPED",
+      ].includes(dbCode));
 
   if (isDbUnavailable) {
     res.status(503).json({

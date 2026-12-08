@@ -6,6 +6,11 @@ import { hashPassword, verifyPassword } from "./authService";
 import { hashSessionToken } from "../utils/sessionCookie";
 import { HttpError } from "../utils/errors";
 import { sendResetEmail, requireResetEmailConfig } from "./resetEmailService";
+import {
+  isStrictWhitelistEnforced,
+  isWhitelistedEmail,
+  normalizeEmail,
+} from "../config/whitelistConfig";
 import type { z } from "zod";
 import type { userSchema } from "../validators/accountValidator";
 
@@ -28,11 +33,12 @@ async function revokeCredentials(tx: Prisma.TransactionClient, adminId: number) 
   await tx.passwordResetToken.deleteMany({ where: { adminId } });
 }
 
-export async function requestPasswordReset(email: string) {
+export async function requestPasswordReset(identifier: string) {
   requireResetEmailConfig();
-  // Persistent, address-based limits work across API workers, including unknown emails.
+  const normalized = normalizeEmail(identifier);
+  // Persistent, identifier-based limits work across API workers, including unknown inputs.
   const bucket = Math.floor(Date.now() / (15 * 60 * 1000));
-  const key = hashSessionToken(`password-reset:${email}:${bucket}`);
+  const key = hashSessionToken(`password-reset:${normalized}:${bucket}`);
   const limit = await prisma.accountRateLimit.upsert({
     where: { key },
     create: { key, expiresAt: new Date((bucket + 1) * 15 * 60 * 1000) },
@@ -40,19 +46,26 @@ export async function requestPasswordReset(email: string) {
   });
   await prisma.accountRateLimit.deleteMany({ where: { expiresAt: { lt: new Date() } } });
   if (limit.attempts > 3) return;
-  const account = await prisma.admin.findUnique({
-    where: { email },
-    select: { id: true, email: true, isActive: true },
-  });
+  const account = normalized.includes("@")
+    ? await prisma.admin.findUnique({
+        where: { email: normalized },
+        select: { id: true, email: true, isActive: true },
+      })
+    : await prisma.admin.findUnique({
+        where: { username: identifier.trim() },
+        select: { id: true, email: true, isActive: true },
+      });
   if (!account?.isActive || !account.email) return;
+  if (isStrictWhitelistEnforced() && !isWhitelistedEmail(account.email)) return;
   const token = randomBytes(32).toString("hex");
   const tokenHash = hashSessionToken(token);
   const issued = await prisma.$transaction(async (tx) => {
     const current = await tx.admin.findUnique({ where: { id: account.id } });
-    if (!current?.isActive || current.email !== email) return false;
+    if (!current?.isActive || current.email !== account.email) return false;
     await tx.passwordResetToken.deleteMany({ where: { adminId: account.id } });
     await tx.passwordResetToken.create({
-      data: { adminId: account.id, tokenHash, expiresAt: new Date(Date.now() + 30 * 60 * 1000) },
+      // 15-minute strict single-use expiry
+      data: { adminId: account.id, tokenHash, expiresAt: new Date(Date.now() + 15 * 60 * 1000) },
     });
     return true;
   }, AUTH_TRANSACTION_OPTIONS);

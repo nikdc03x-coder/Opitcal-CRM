@@ -83,6 +83,36 @@ export function buildWhatsAppClickToChatUrl(phone: string, text: string): string
   return `https://wa.me/${targetNumber}?text=${encodeURIComponent(text)}`;
 }
 
+export type ReminderBucket =
+  "OVERDUE" | "DUE_TODAY" | "UPCOMING_7D" | "UPCOMING_30D" | "UPCOMING_LATER";
+
+/**
+ * Classifies a scheduledFor date relative to shopToday() (both UTC midnight).
+ */
+export function classifyReminderBucket(scheduledFor: Date, today: Date): ReminderBucket {
+  const schedDay = Date.UTC(
+    scheduledFor.getUTCFullYear(),
+    scheduledFor.getUTCMonth(),
+    scheduledFor.getUTCDate(),
+  );
+  const todayDay = Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate());
+  const diffDays = Math.round((schedDay - todayDay) / (24 * 60 * 60 * 1000));
+
+  if (diffDays < 0) return "OVERDUE";
+  if (diffDays === 0) return "DUE_TODAY";
+  if (diffDays <= 7) return "UPCOMING_7D";
+  if (diffDays <= 30) return "UPCOMING_30D";
+  return "UPCOMING_LATER";
+}
+
+/**
+ * Checks whether a template body contains variable placeholders like {{customerName}} or {{1}}.
+ */
+export function templateUsesVariables(bodyText?: string | null): boolean {
+  if (!bodyText) return false;
+  return /\{\{\s*(customerName|purchaseDate|specsType|shopName|\d+)\s*\}\}/.test(bodyText);
+}
+
 /**
  * Fills variable placeholders in template text.
  * e.g. {{customerName}}, {{purchaseDate}}, {{specsType}}
@@ -95,6 +125,8 @@ export function renderReminderTemplate(
     specsType?: string;
     stepNumber?: number;
     shopName?: string;
+    reviewLink?: string;
+    instaLink?: string;
   },
 ): string {
   let result = bodyTemplate;
@@ -105,6 +137,12 @@ export function renderReminderTemplate(
   result = result.replace(/\{\{\s*shopName\s*\}\}/g, variables.shopName || "");
   result = result.replace(/\{\{\s*purchaseDate\s*\}\}/g, variables.purchaseDate || "6 months ago");
   result = result.replace(/\{\{\s*specsType\s*\}\}/g, variables.specsType || "spectacles");
+  if (variables.reviewLink !== undefined) {
+    result = result.replace(/\{\{\s*reviewLink\s*\}\}/g, variables.reviewLink);
+  }
+  if (variables.instaLink !== undefined) {
+    result = result.replace(/\{\{\s*instaLink\s*\}\}/g, variables.instaLink);
+  }
   return result;
 }
 

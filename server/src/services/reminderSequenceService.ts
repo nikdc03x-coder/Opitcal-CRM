@@ -1,23 +1,42 @@
 import { prisma } from "../config/database";
 import { HttpError } from "../utils/errors";
-import { buildWhatsAppClickToChatUrl, renderReminderTemplate } from "./reminderUtils";
-import { sendMetaCloudApiTest } from "./metaWhatsAppTestService";
+import { renderReminderTemplate, DEFAULT_REMINDER_TEMPLATES } from "./reminderUtils";
+import { getShopShortLinkVariables } from "./shortLinkService";
+import { shopAddDays, formatShopDate } from "../utils/date";
 
 export interface ConfirmManualSendParams {
   attemptId: string;
   adminUsername: string;
   customMessage?: string;
+  nextCheckupDate?: string;
+}
+
+function parseCalendarDate(dateStr?: string): Date | undefined {
+  if (!dateStr || !dateStr.trim()) return undefined;
+  const trimmed = dateStr.trim();
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(trimmed);
+  if (match) {
+    const parsed = new Date(`${trimmed}T00:00:00.000Z`);
+    if (!isNaN(parsed.getTime())) return parsed;
+  }
+  const fallback = new Date(trimmed);
+  if (isNaN(fallback.getTime())) {
+    throw new HttpError("Invalid nextCheckupDate format. Expected YYYY-MM-DD.", 400);
+  }
+  return new Date(
+    Date.UTC(fallback.getUTCFullYear(), fallback.getUTCMonth(), fallback.getUTCDate()),
+  );
 }
 
 /**
  * Confirms that a manual WhatsApp message was sent by staff.
- * Crucial rule: ONLY confirmed successful sending events advance the sequence!
- * Upon confirmation of step 1, schedules step 2 for exactly 3 days later.
- * Upon confirmation of step 2, schedules step 3 for exactly 3 days later.
- * Step 3 marks sequence as COMPLETED.
+ * Uses conditional update to prevent duplicate sends.
+ * If `nextCheckupDate` is provided, schedules the next upcoming reminder on that exact date
+ * (even if Step 3 is reached, by starting the next scheduled cycle).
  */
 export async function confirmManualReminderSend(params: ConfirmManualSendParams) {
   const { attemptId, adminUsername } = params;
+  const parsedNextCheckup = parseCalendarDate(params.nextCheckupDate);
 
   const attempt = await prisma.reminderAttempt.findUnique({
     where: { id: attemptId },
@@ -25,6 +44,7 @@ export async function confirmManualReminderSend(params: ConfirmManualSendParams)
       sequence: {
         include: {
           customer: { include: { consent: true } },
+          purchaseRecord: true,
           shop: true,
         },
       },
@@ -35,32 +55,51 @@ export async function confirmManualReminderSend(params: ConfirmManualSendParams)
     throw new HttpError("Reminder attempt not found", 404);
   }
 
-  if (attempt.status === "SENT" || attempt.status === "DELIVERED") {
+  if (
+    attempt.status === "SENT" ||
+    attempt.status === "DELIVERED" ||
+    attempt.status === "ACCEPTED"
+  ) {
     throw new HttpError("Attempt is already marked as sent.", 400);
   }
 
-  // Update current attempt to SENT
   const sentTime = new Date();
-  await prisma.reminderAttempt.update({
-    where: { id: attempt.id },
+  const updated = await prisma.reminderAttempt.updateMany({
+    where: {
+      id: attempt.id,
+      status: { in: ["PENDING", "FAILED"] },
+    },
     data: {
       status: "SENT",
       sentAt: sentTime,
       channel: "MANUAL_CLICK_TO_CHAT",
       manualConfirmedBy: adminUsername,
-      ...(params.customMessage?.trim() ? { messageContent: params.customMessage.trim() } : {}),
+      nextCheckupDate: parsedNextCheckup ?? null,
+      ...(params.customMessage !== undefined && params.customMessage.trim().length > 0
+        ? { messageContent: params.customMessage }
+        : {}),
     },
   });
 
+  if (updated.count === 0) {
+    throw new HttpError("Attempt is already marked as sent or cancelled.", 409);
+  }
+
   const sequence = attempt.sequence;
   const currentStep = attempt.stepNumber;
+  const shopName =
+    sequence.shop?.name && !sequence.shop.name.includes("Demo")
+      ? sequence.shop.name
+      : "Harshu Chasma Ghar";
+
+  let nextStep: number | null = null;
+  let scheduledNextDate: Date | null = null;
+  const shortVars = await getShopShortLinkVariables(sequence.shopId);
 
   if (currentStep < 3) {
-    const nextStep = currentStep + 1;
-    // Exactly 3 days after actual confirmed sending
-    const nextScheduledFor = new Date(sentTime.getTime() + 3 * 24 * 60 * 60 * 1000);
+    nextStep = currentStep + 1;
+    scheduledNextDate = parsedNextCheckup ?? shopAddDays(3, sentTime);
 
-    // Fetch next step template
     const template = await prisma.reminderTemplate.findUnique({
       where: {
         shopId_stepNumber: {
@@ -73,24 +112,29 @@ export async function confirmManualReminderSend(params: ConfirmManualSendParams)
     const renderedMessage = template
       ? renderReminderTemplate(template.bodyText, {
           customerName: sequence.customer.name,
+          purchaseDate: sequence.purchaseRecord?.purchaseDate
+            ? formatShopDate(sequence.purchaseRecord.purchaseDate)
+            : undefined,
+          specsType: sequence.purchaseRecord?.specsType || undefined,
+          shopName,
+          reviewLink: shortVars.reviewLink,
+          instaLink: shortVars.instaLink,
           stepNumber: nextStep,
         })
       : `Eye checkup reminder follow up.`;
 
-    // Create next step attempt
     await prisma.reminderAttempt.create({
       data: {
         sequenceId: sequence.id,
         stepNumber: nextStep,
         templateId: template?.id,
         status: "PENDING",
-        scheduledFor: nextScheduledFor,
+        scheduledFor: scheduledNextDate,
         recipientPhone: sequence.customer.mobNumber || "",
         messageContent: renderedMessage,
       },
     });
 
-    // Update sequence
     await prisma.reminderSequence.update({
       where: { id: sequence.id },
       data: {
@@ -99,7 +143,7 @@ export async function confirmManualReminderSend(params: ConfirmManualSendParams)
       },
     });
   } else {
-    // Step 3 was sent - sequence completed!
+    // Step 3 was sent — mark current sequence completed
     await prisma.reminderSequence.update({
       where: { id: sequence.id },
       data: {
@@ -107,14 +151,57 @@ export async function confirmManualReminderSend(params: ConfirmManualSendParams)
         completedAt: sentTime,
       },
     });
+
+    // If staff explicitly set a nextCheckupDate on final step, schedule the next cycle
+    if (parsedNextCheckup) {
+      nextStep = 1;
+      scheduledNextDate = parsedNextCheckup;
+      const step1Template = await prisma.reminderTemplate.findUnique({
+        where: {
+          shopId_stepNumber: {
+            shopId: sequence.shopId,
+            stepNumber: 1,
+          },
+        },
+      });
+      const nextSeq = await prisma.reminderSequence.create({
+        data: {
+          shopId: sequence.shopId,
+          customerId: sequence.customerId,
+          purchaseRecordId: sequence.purchaseRecordId,
+          status: "SCHEDULED",
+          currentStep: 1,
+          eligibilityDate: parsedNextCheckup,
+        },
+      });
+      await prisma.reminderAttempt.create({
+        data: {
+          sequenceId: nextSeq.id,
+          stepNumber: 1,
+          templateId: step1Template?.id,
+          status: "PENDING",
+          scheduledFor: parsedNextCheckup,
+          recipientPhone: sequence.customer.mobNumber || "",
+          messageContent: step1Template?.bodyText || DEFAULT_REMINDER_TEMPLATES[0].bodyText,
+        },
+      });
+    }
   }
 
-  return { success: true, attemptId, currentStep, completed: currentStep >= 3 };
+  return {
+    success: true,
+    attemptId,
+    currentStep,
+    nextStep,
+    nextScheduledFor: scheduledNextDate ? scheduledNextDate.toISOString().slice(0, 10) : null,
+    completed: currentStep >= 3 && !parsedNextCheckup,
+    nextCheckupDate: parsedNextCheckup ? parsedNextCheckup.toISOString().slice(0, 10) : null,
+  };
 }
 
 /**
- * Handles confirmation after Meta Test API accepted a message.
- * Advances to next step (3 days later) or marks complete.
+ * Handles confirmation after Meta Cloud API accepted a message.
+ * Advances to next step (3 IST calendar days later) or marks complete.
  */
 export async function advanceSequenceAfterMetaApiSend(attemptId: string) {
   const attempt = await prisma.reminderAttempt.findUnique({
@@ -123,6 +210,7 @@ export async function advanceSequenceAfterMetaApiSend(attemptId: string) {
       sequence: {
         include: {
           customer: true,
+          purchaseRecord: true,
           shop: true,
         },
       },
@@ -142,9 +230,8 @@ export async function advanceSequenceAfterMetaApiSend(attemptId: string) {
 
   if (currentStep < 3) {
     const nextStep = currentStep + 1;
-    const nextScheduledFor = new Date(sentTime.getTime() + 3 * 24 * 60 * 60 * 1000);
+    const nextScheduledFor = shopAddDays(3, sentTime);
 
-    // Check if next step attempt already exists
     const existingNext = await prisma.reminderAttempt.findFirst({
       where: {
         sequenceId: sequence.id,
@@ -169,6 +256,10 @@ export async function advanceSequenceAfterMetaApiSend(attemptId: string) {
       const renderedMessage = template
         ? renderReminderTemplate(template.bodyText, {
             customerName: sequence.customer.name,
+            purchaseDate: sequence.purchaseRecord?.purchaseDate
+              ? formatShopDate(sequence.purchaseRecord.purchaseDate)
+              : undefined,
+            specsType: sequence.purchaseRecord?.specsType || undefined,
             shopName,
             stepNumber: nextStep,
           })

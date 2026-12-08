@@ -2,6 +2,8 @@ import "dotenv/config";
 import { defineConfig } from "prisma/config";
 import { migrationUrl } from "./src/config/databaseConfig";
 
+const isPrismaGenerate = process.argv.some((arg) => arg === "generate");
+
 export default defineConfig({
   // Location of our PostgreSQL database schema.
   schema: "src/models/schema.prisma",
@@ -12,8 +14,12 @@ export default defineConfig({
     seed: "tsx prisma/seed.ts",
   },
 
-  // Read database credentials from .env.
-  datasource: {
-    url: migrationUrl(),
-  },
+  // Read database credentials from .env (skipped during `prisma generate` in Docker builds).
+  ...(!isPrismaGenerate || process.env.DIRECT_URL
+    ? {
+        datasource: {
+          url: migrationUrl(),
+        },
+      }
+    : {}),
 });
