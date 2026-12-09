@@ -3,6 +3,8 @@ import type { Request, RequestHandler } from "express";
 import { getAdminSession, getCachedAdminSession } from "../services/authService";
 import {
   clearSessionCookies,
+  readBearerToken,
+  readRawSessionCookie,
   readSessionCookie,
   setReadProof,
   setSessionCookies,
@@ -58,7 +60,11 @@ export const requireAdmin: RequestHandler = async (req, res, next) => {
         return;
       }
     }
-    const admin = await getAdminSession(token, { bypassCache: true });
+    const isRead = req.method === "GET" || req.method === "HEAD";
+    const isBearerFallback = !readRawSessionCookie(req) && Boolean(readBearerToken(req));
+    const admin = await getAdminSession(token, {
+      bypassCache: !(isRead && isBearerFallback),
+    });
 
     if (!admin || !token) {
       clearSessionCookies(res, req);

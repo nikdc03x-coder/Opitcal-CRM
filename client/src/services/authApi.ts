@@ -1,6 +1,6 @@
 import type { Admin } from "../models/auth";
 
-import { ApiError, apiFetch } from "./http";
+import { ApiError, apiFetch, setBearerToken } from "./http";
 
 /**
  * Optical CRM — Admin Authentication API
@@ -39,7 +39,12 @@ async function authRequest(path: string, options: RequestInit = {}): Promise<Aut
       },
     });
   } catch {
-    throw new Error("Cannot connect to the CRM server. Please try again.");
+    throw new ApiError("Cannot connect to the CRM server. Please try again.", 0);
+  }
+
+  const sessionToken = response.headers?.get?.("X-Session-Token");
+  if (sessionToken) {
+    setBearerToken(sessionToken);
   }
 
   // Read the body as text before attempting JSON parsing.
@@ -62,7 +67,10 @@ async function authRequest(path: string, options: RequestInit = {}): Promise<Aut
   }
 
   if (!response.ok) {
-    throw new Error(data?.message || `CRM request failed (HTTP ${response.status}).`);
+    throw new ApiError(
+      data?.message || `CRM request failed (HTTP ${response.status}).`,
+      response.status,
+    );
   }
 
   if (!data?.success) {
@@ -111,8 +119,12 @@ export function getCurrentAdmin(): Promise<Admin | null> {
 }
 
 // Revoke the session and clear the login cookie.
-export function logoutAdmin() {
-  return authRequest("/logout", {
-    method: "POST",
-  });
+export async function logoutAdmin() {
+  try {
+    return await authRequest("/logout", {
+      method: "POST",
+    });
+  } finally {
+    setBearerToken(null);
+  }
 }

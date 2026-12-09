@@ -42,11 +42,13 @@ export async function googleLogin(req: Request, res: Response): Promise<void> {
 
   const session = await loginWithGoogle(parsed.data.credential, readSessionCookie(req));
   setSessionCookies(res, session.token, session.expiresAt, req);
+  res.setHeader("X-Session-Token", session.token);
   res.json({
     success: true,
     admin: {
       id: session.id,
       username: session.username,
+      ...(session.name ? { name: session.name } : {}),
       email: session.email,
       role: session.role,
       accessLevel: session.accessLevel,
@@ -73,11 +75,13 @@ export async function login(req: Request, res: Response): Promise<void> {
 
     const session = await createSessionForAdmin(account.id, readSessionCookie(req));
     setSessionCookies(res, session.token, session.expiresAt, req);
+    res.setHeader("X-Session-Token", session.token);
     res.json({
       success: true,
       admin: {
         id: session.id,
         username: session.username,
+        ...(session.name ? { name: session.name } : {}),
         email: session.email,
         role: whitelisted.role,
         accessLevel: whitelisted.accessLevel,
@@ -89,7 +93,15 @@ export async function login(req: Request, res: Response): Promise<void> {
   const session = await loginAdmin(username, password, readSessionCookie(req));
   if (!session) throw new HttpError("Invalid username or password.", 401);
   setSessionCookies(res, session.token, session.expiresAt, req);
-  res.json({ success: true, admin: { id: session.id, username: session.username } });
+  res.setHeader("X-Session-Token", session.token);
+  res.json({
+    success: true,
+    admin: {
+      id: session.id,
+      username: session.username,
+      ...(session.name ? { name: session.name } : {}),
+    },
+  });
 }
 
 // Identity restoration always consults Neon. The client calls it once per layout mount.
@@ -110,6 +122,7 @@ export async function currentAdmin(req: Request, res: Response): Promise<void> {
     admin: {
       id: admin.id,
       username: admin.username,
+      ...(admin.name ? { name: admin.name } : {}),
       email: admin.email,
       role: admin.role,
       accessLevel: admin.accessLevel,

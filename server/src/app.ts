@@ -48,6 +48,8 @@ app.use((req, res, next) => {
       }
     },
     credentials: true,
+    allowedHeaders: ["Content-Type", "Authorization"],
+    exposedHeaders: ["X-Session-Token"],
   })(req, res, next);
 });
 

@@ -30,8 +30,19 @@ function wait(ms: number, signal?: AbortSignal | null): Promise<void> {
   });
 }
 
-// All application requests use the same origin and the browser's HttpOnly cookie.
-// Tokens never pass through JavaScript or browser storage.
+let inMemoryBearerToken: string | null = null;
+
+export function setBearerToken(token: string | null): void {
+  inMemoryBearerToken = token && /^[a-f0-9]{64}$/i.test(token.trim()) ? token.trim() : null;
+}
+
+export function getBearerToken(): string | null {
+  return inMemoryBearerToken;
+}
+
+// All application requests use the same origin and the browser's HttpOnly cookie,
+// with an in-memory Authorization: Bearer fallback for embedded iframe previews where
+// third-party cookies are blocked. Tokens are never persisted in localStorage/sessionStorage.
 // Idempotent GET/HEAD requests retry briefly on transient network drops and HTTP 502/503/504
 // (e.g. dev backend booting or NeonDB cold-start) without ever triggering a logout.
 export async function apiFetch(path: string, options: RequestInit = {}): Promise<Response> {
@@ -43,8 +54,13 @@ export async function apiFetch(path: string, options: RequestInit = {}): Promise
 
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
     try {
+      const headers = new Headers(options.headers);
+      if (inMemoryBearerToken && !headers.has("Authorization")) {
+        headers.set("Authorization", `Bearer ${inMemoryBearerToken}`);
+      }
       const response = await fetch(path, {
         ...options,
+        headers: options.headers || inMemoryBearerToken ? headers : options.headers,
         credentials: "include",
         cache: "no-store",
       });
@@ -52,8 +68,11 @@ export async function apiFetch(path: string, options: RequestInit = {}): Promise
         await wait(GET_RETRY_DELAYS_MS[attempt], options.signal);
         continue;
       }
-      if (response.status === 401 && typeof window !== "undefined") {
-        window.dispatchEvent(new Event(SESSION_EXPIRED_EVENT));
+      if (response.status === 401) {
+        inMemoryBearerToken = null;
+        if (typeof window !== "undefined") {
+          window.dispatchEvent(new Event(SESSION_EXPIRED_EVENT));
+        }
       }
       return response;
     } catch (error) {

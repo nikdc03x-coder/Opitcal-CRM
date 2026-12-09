@@ -25,7 +25,7 @@ export default function UserSessionBadge({ admin, signingOut, onSignOut }: UserS
   const [anchorEl, setAnchorEl] = useState<HTMLDivElement | null>(null);
   const open = Boolean(anchorEl);
 
-  const displayName = admin?.username?.trim() || "Admin";
+  const displayName = admin?.name?.trim() || admin?.username?.trim() || "Admin";
   const email = admin?.email?.trim() || "";
   const roleLabel = admin?.role?.trim() || admin?.accessLevel?.trim() || "Authorized Admin";
   const initials = getInitials(displayName);

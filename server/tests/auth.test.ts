@@ -103,7 +103,9 @@ test("login, session proofs, read query reduction, immediate write revocation an
     async ({ where, select }: { where: { tokenHash: string }; select: unknown }) => {
       assert.deepEqual(select, {
         expiresAt: true,
-        admin: { select: { id: true, username: true, email: true, isActive: true, role: true } },
+        admin: {
+          select: { id: true, username: true, name: true, email: true, isActive: true, role: true },
+        },
       });
       return stored && stored.tokenHash === where.tokenHash
         ? { expiresAt: stored.expiresAt, admin: { id: 1, username: "admin" } }
@@ -152,8 +154,20 @@ test("login, session proofs, read query reduction, immediate write revocation an
     for (const cookie of cookies) {
       assert.match(cookie, /HttpOnly/i);
       assert.match(cookie, /Secure/i);
-      assert.match(cookie, /SameSite=Lax/i);
+      assert.match(cookie, /SameSite=None/i);
+      assert.match(cookie, /Partitioned/i);
     }
+    const headerToken = login.headers.get("x-session-token");
+    assert.ok(headerToken && /^[a-f0-9]{64}$/.test(headerToken));
+    assert.equal(
+      (
+        await fetch(`${base}/private`, {
+          headers: { Authorization: `Bearer ${headerToken}` },
+        })
+      ).status,
+      200,
+      "Authorization Bearer fallback should authenticate when cookies are absent",
+    );
     const browserCookies = cookies.map((cookie) => cookie.split(";")[0]).join("; ");
     const rawToken = cookies
       .find((cookie) => cookie.startsWith(`${SESSION_COOKIE}=`))!
@@ -277,4 +291,170 @@ test("password hashes remain compatible and expired database sessions are reject
     admin: { id: 1, username: "admin" },
   }));
   assert.equal(await auth.getAdminSession(token), null);
+});
+
+test("strict allowlist, Google tokeninfo verification, HTTP Lax cookies, and immediate Bearer cache invalidation", async (t) => {
+  const prevStrict = process.env.ENFORCE_STRICT_WHITELIST;
+  const prevClientId = process.env.GOOGLE_CLIENT_ID;
+  const prevNodeEnv = process.env.NODE_ENV;
+  const prevClientUrl = process.env.CLIENT_URL;
+  process.env.DATABASE_URL = TEST_DATABASE_URL;
+  process.env.SESSION_SECRET = secret;
+  process.env.ENFORCE_STRICT_WHITELIST = "true";
+  process.env.GOOGLE_CLIENT_ID = "test-client-id.apps.googleusercontent.com";
+  process.env.NODE_ENV = "development";
+  process.env.CLIENT_URL = "http://localhost:5173";
+
+  const { prisma } = await import("../src/config/database");
+  const auth = await import("../src/services/authService");
+  const { requireAdmin } = await import("../src/middleware/auth");
+  const { default: authRoutes } = await import("../src/routes/authRoutes");
+
+  const passwordHash = await auth.hashPassword("Correct-password-123");
+  const sessions = new Map<string, { adminId: number; expiresAt: Date }>();
+  let adminCreated = false;
+  let sessionCreated = false;
+
+  mockPrismaMethod(t, prisma.admin, "findUnique", async ({ where }: { where: { email?: string; username?: string } }) => {
+    if (where.email === "intruder@gmail.com" || where.username === "intruder") {
+      return { id: 99, username: "intruder", name: "Intruder", email: "intruder@gmail.com", role: "USER", passwordHash, isActive: true };
+    }
+    return { id: 1, username: "nikdc03x", name: "Nikhil (Super Admin)", email: "nikdc03x@gmail.com", role: "ADMIN", passwordHash, isActive: true };
+  });
+  mockPrismaMethod(t, prisma.admin, "create", async () => {
+    adminCreated = true;
+    throw new Error("Should not create non-whitelisted admin");
+  });
+  mockPrismaMethod(t, prisma.adminSession, "findUnique", async ({ where }: { where: { tokenHash: string } }) => {
+    const entry = sessions.get(where.tokenHash);
+    if (!entry) return null;
+    return {
+      expiresAt: entry.expiresAt,
+      admin: { id: 1, username: "nikdc03x", name: "Nikhil (Super Admin)", email: "nikdc03x@gmail.com", role: "ADMIN", isActive: true },
+    };
+  });
+  mockPrismaMethod(t, prisma.adminSession, "deleteMany", async ({ where }: { where?: { tokenHash?: string } }) => {
+    if (where?.tokenHash) sessions.delete(where.tokenHash);
+    else sessions.clear();
+    return { count: 1 };
+  });
+  mockPrismaMethod(t, prisma, "$transaction", async (cb: (tx: unknown) => unknown) =>
+    cb({
+      admin: {
+        findUnique: async () => ({ id: 1, username: "nikdc03x", name: "Nikhil (Super Admin)", email: "nikdc03x@gmail.com", role: "ADMIN", isActive: true }),
+      },
+      adminSession: {
+        deleteMany: async () => {},
+        create: async ({ data }: { data: { adminId: number; tokenHash: string; expiresAt: Date } }) => {
+          sessionCreated = true;
+          sessions.set(data.tokenHash, { adminId: data.adminId, expiresAt: data.expiresAt });
+        },
+      },
+    }),
+  );
+
+  const originalFetch = globalThis.fetch;
+  let googleMode: "intruder" | "forged" = "intruder";
+  t.mock.method(globalThis, "fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (url.startsWith("https://oauth2.googleapis.com/tokeninfo")) {
+      if (googleMode === "forged") {
+        return new Response(JSON.stringify({ error_description: "Invalid Value" }), { status: 400 });
+      }
+      return new Response(
+        JSON.stringify({
+          iss: "https://accounts.google.com",
+          aud: "test-client-id.apps.googleusercontent.com",
+          email: "intruder@gmail.com",
+          email_verified: "true",
+          exp: String(Math.floor(Date.now() / 1000) + 3600),
+          name: "Intruder",
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }
+    return originalFetch(input, init);
+  });
+
+  const app = express();
+  app.use(express.json());
+  app.use("/auth", authRoutes);
+  app.get("/private", requireAdmin, (_req, res) => res.json({ success: true }));
+  app.use(errorHandler);
+
+  const server = app.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const origin = { Origin: "http://localhost:5173", "Content-Type": "application/json" };
+
+  try {
+    // 1. Non-whitelisted password login -> 403 and no session created
+    const badLogin = await originalFetch(`${base}/auth/login`, {
+      method: "POST",
+      headers: origin,
+      body: JSON.stringify({ username: "intruder@gmail.com", password: "Correct-password-123" }),
+    });
+    assert.equal(badLogin.status, 403);
+    assert.equal(sessionCreated, false);
+
+    // 2. Non-whitelisted Google login -> 403 and zero DB writes
+    const badGoogle = await originalFetch(`${base}/auth/google`, {
+      method: "POST",
+      headers: origin,
+      body: JSON.stringify({ credential: "x".repeat(40) }),
+    });
+    assert.equal(badGoogle.status, 403);
+    assert.equal(adminCreated, false);
+    assert.equal(sessionCreated, false);
+
+    // 3. Forged/non-200 Google tokeninfo -> 401
+    googleMode = "forged";
+    const forgedGoogle = await originalFetch(`${base}/auth/google`, {
+      method: "POST",
+      headers: origin,
+      body: JSON.stringify({ credential: "eyJhbGciOiJub25lIn0.eyJlbWFpbCI6Im5pa2RjMDN4QGdtYWlsLmNvbSJ9." }),
+    });
+    assert.equal(forgedGoogle.status, 401);
+
+    // 4. Allowlisted password login over HTTP dev -> SameSite=Lax + Bearer fallback + immediate logout invalidation
+    const okLogin = await originalFetch(`${base}/auth/login`, {
+      method: "POST",
+      headers: origin,
+      body: JSON.stringify({ username: "nikdc03x@gmail.com", password: "Correct-password-123" }),
+    });
+    assert.equal(okLogin.status, 200);
+    const okJson = await okLogin.json();
+    assert.equal(okJson.admin.name, "Nikhil (Super Admin)");
+    assert.equal(okJson.admin.email, "nikdc03x@gmail.com");
+    for (const cookie of okLogin.headers.getSetCookie()) {
+      assert.match(cookie, /SameSite=Lax/i);
+    }
+    const bearer = okLogin.headers.get("x-session-token")!;
+    assert.equal(
+      (await originalFetch(`${base}/private`, { headers: { Authorization: `Bearer ${bearer}` } })).status,
+      200,
+    );
+    assert.equal(
+      (await originalFetch(`${base}/auth/logout`, {
+        method: "POST",
+        headers: { Origin: "http://localhost:5173", Authorization: `Bearer ${bearer}` },
+      })).status,
+      200,
+    );
+    assert.equal(
+      (await originalFetch(`${base}/private`, { headers: { Authorization: `Bearer ${bearer}` } })).status,
+      401,
+      "Logout must immediately invalidate cached Bearer session",
+    );
+  } finally {
+    if (prevStrict === undefined) delete process.env.ENFORCE_STRICT_WHITELIST;
+    else process.env.ENFORCE_STRICT_WHITELIST = prevStrict;
+    if (prevClientId === undefined) delete process.env.GOOGLE_CLIENT_ID;
+    else process.env.GOOGLE_CLIENT_ID = prevClientId;
+    if (prevNodeEnv === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = prevNodeEnv;
+    if (prevClientUrl === undefined) delete process.env.CLIENT_URL;
+    else process.env.CLIENT_URL = prevClientUrl;
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
 });

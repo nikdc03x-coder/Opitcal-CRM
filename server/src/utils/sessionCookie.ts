@@ -21,12 +21,15 @@ export function isSecureRequest(req?: Request): boolean {
 }
 
 export function cookieOptions(req?: Request): CookieOptions {
+  const secure = isSecureRequest(req);
   return {
     httpOnly: true,
-    secure: isSecureRequest(req),
-    // Lax preserves sessions on top-level cross-app returns (e.g. WhatsApp -> PWA)
-    // while all mutating API endpoints remain protected by validOrigin() CSRF checks.
-    sameSite: "lax",
+    secure,
+    // HTTPS (production, tunnels, preview iframes) uses SameSite=None + Partitioned (CHIPS);
+    // plain HTTP localhost uses SameSite=Lax so browsers accept non-Secure cookies.
+    // All mutating endpoints remain protected by validOrigin() CSRF checks.
+    sameSite: secure ? "none" : "lax",
+    ...(secure ? { partitioned: true } : {}),
     path: "/",
   };
 }
@@ -39,8 +42,19 @@ function readCookie(req: Request, name: string): string | undefined {
   return matches.length === 1 ? matches[0].slice(name.length + 1) : undefined;
 }
 
-export function readSessionCookie(req: Request): string | undefined {
+export function readRawSessionCookie(req: Request): string | undefined {
   return readCookie(req, SESSION_COOKIE);
+}
+
+export function readBearerToken(req: Request): string | undefined {
+  const header = req.headers.authorization;
+  if (typeof header !== "string") return undefined;
+  const match = /^Bearer\s+([a-f0-9]{64})$/i.exec(header.trim());
+  return match ? match[1].toLowerCase() : undefined;
+}
+
+export function readSessionCookie(req: Request): string | undefined {
+  return readRawSessionCookie(req) ?? readBearerToken(req);
 }
 
 export function hashSessionToken(token: string): string {

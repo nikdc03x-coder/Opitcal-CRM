@@ -79,14 +79,14 @@ export async function loginWithGoogle(idToken: string, previousToken?: string) {
   const account = await prisma.$transaction(async (tx) => {
     let existing = await tx.admin.findUnique({
       where: { email: allowed.email },
-      select: { id: true, username: true, email: true, role: true, isActive: true },
+      select: { id: true, username: true, name: true, email: true, role: true, isActive: true },
     });
 
     if (!existing) {
       // Check if an existing admin exists by username or single legacy admin for SUPER_ADMIN
       existing = await tx.admin.findUnique({
         where: { username: allowed.username },
-        select: { id: true, username: true, email: true, role: true, isActive: true },
+        select: { id: true, username: true, name: true, email: true, role: true, isActive: true },
       });
     }
 
@@ -100,7 +100,7 @@ export async function loginWithGoogle(idToken: string, previousToken?: string) {
           isActive: true,
           passwordHash: randomPlaceholderPassword,
         },
-        select: { id: true, username: true, email: true, role: true, isActive: true },
+        select: { id: true, username: true, name: true, email: true, role: true, isActive: true },
       });
     } else {
       if (existing.isActive === false) {
@@ -110,7 +110,7 @@ export async function loginWithGoogle(idToken: string, previousToken?: string) {
         existing = await tx.admin.update({
           where: { id: existing.id },
           data: { email: allowed.email, role: allowed.role },
-          select: { id: true, username: true, email: true, role: true, isActive: true },
+          select: { id: true, username: true, name: true, email: true, role: true, isActive: true },
         });
       }
     }
@@ -133,10 +133,12 @@ export async function loginWithGoogle(idToken: string, previousToken?: string) {
     return existing;
   }, AUTH_TRANSACTION_OPTIONS);
 
+  const resolvedName = account.name?.trim() || verified.name?.trim() || allowed.name;
   invalidateSessionCacheByToken(previousToken);
   cacheAdminSession(token, {
     id: account.id,
     username: account.username,
+    name: resolvedName,
     email: account.email,
     role: allowed.role,
     accessLevel: allowed.accessLevel,
@@ -147,6 +149,7 @@ export async function loginWithGoogle(idToken: string, previousToken?: string) {
     token,
     id: account.id,
     username: account.username,
+    name: resolvedName,
     email: account.email,
     role: account.role,
     accessLevel: allowed.accessLevel,

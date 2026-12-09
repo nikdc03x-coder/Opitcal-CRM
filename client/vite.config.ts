@@ -45,11 +45,11 @@ export default defineConfig({
         configure: (proxy) => {
           proxy.on("error", (_err, _req, res) => {
             if (res && "writeHead" in res && !res.headersSent) {
-              res.writeHead(503, { "Content-Type": "application/json" });
+              res.writeHead(502, { "Content-Type": "application/json" });
               res.end(
                 JSON.stringify({
                   success: false,
-                  message: "Backend is starting up. Retrying...",
+                  message: "Backend API server is unreachable (port 5000).",
                 }),
               );
             }

@@ -24,6 +24,7 @@ const SESSION_CACHE_MAX_ENTRIES = 50;
 type CachedAdminSession = {
   id: number;
   username: string;
+  name?: string;
   email: string | null;
   role: "ADMIN" | "USER";
   accessLevel: "SUPER_ADMIN" | "MANAGER";
@@ -101,6 +102,7 @@ export async function verifyAdminCredentials(identifier: string, password: strin
         select: {
           id: true,
           username: true,
+          name: true,
           email: true,
           role: true,
           passwordHash: true,
@@ -112,6 +114,7 @@ export async function verifyAdminCredentials(identifier: string, password: strin
         select: {
           id: true,
           username: true,
+          name: true,
           email: true,
           role: true,
           passwordHash: true,
@@ -133,7 +136,7 @@ export async function createSessionForAdmin(adminId: number, previousToken?: str
   const account = await prisma.$transaction(async (tx) => {
     const current = await tx.admin.findUnique({
       where: { id: adminId },
-      select: { id: true, username: true, email: true, role: true, isActive: true },
+      select: { id: true, username: true, name: true, email: true, role: true, isActive: true },
     });
     if (!current || current.isActive === false) {
       throw new Error("Account is inactive. Please contact the Super Admin.");
@@ -159,9 +162,11 @@ export async function createSessionForAdmin(adminId: number, previousToken?: str
   const resolvedRole = whitelisted ? whitelisted.role : account.role;
   const resolvedAccessLevel =
     whitelisted?.accessLevel ?? (account.role === "ADMIN" ? "SUPER_ADMIN" : "MANAGER");
+  const resolvedName = account.name?.trim() || whitelisted?.name || "";
   cacheAdminSession(token, {
     id: account.id,
     username: account.username,
+    name: resolvedName,
     email: account.email,
     role: resolvedRole,
     accessLevel: resolvedAccessLevel,
@@ -171,8 +176,9 @@ export async function createSessionForAdmin(adminId: number, previousToken?: str
     token,
     id: account.id,
     username: account.username,
+    name: resolvedName,
     email: account.email,
-    role: account.role,
+    role: resolvedRole,
     expiresAt,
   };
 }
@@ -212,9 +218,11 @@ export async function loginAdmin(username: string, password: string, previousTok
   const resolvedRole = whitelisted ? whitelisted.role : admin.role;
   const resolvedAccessLevel =
     whitelisted?.accessLevel ?? (admin.role === "ADMIN" ? "SUPER_ADMIN" : "MANAGER");
+  const resolvedName = admin.name?.trim() || whitelisted?.name || "";
   cacheAdminSession(token, {
     id: admin.id,
     username: admin.username,
+    name: resolvedName,
     email: admin.email,
     role: resolvedRole,
     accessLevel: resolvedAccessLevel,
@@ -224,8 +232,9 @@ export async function loginAdmin(username: string, password: string, previousTok
     token,
     id: admin.id,
     username: admin.username,
+    name: resolvedName,
     email: admin.email,
-    role: admin.role,
+    role: resolvedRole,
     expiresAt,
   };
 }
@@ -242,6 +251,7 @@ export function getCachedAdminSession(token?: string) {
     return {
       id: cached.id,
       username: cached.username,
+      name: cached.name,
       email: cached.email,
       role: cached.role,
       accessLevel: cached.accessLevel,
@@ -267,6 +277,7 @@ export async function getAdminSession(token?: string, options: { bypassCache?: b
         return {
           id: cached.id,
           username: cached.username,
+          name: cached.name,
           email: cached.email,
           role: cached.role,
           accessLevel: cached.accessLevel,
@@ -282,7 +293,9 @@ export async function getAdminSession(token?: string, options: { bypassCache?: b
     where: { tokenHash },
     select: {
       expiresAt: true,
-      admin: { select: { id: true, username: true, email: true, isActive: true, role: true } },
+      admin: {
+        select: { id: true, username: true, name: true, email: true, isActive: true, role: true },
+      },
     },
   });
 
@@ -318,10 +331,12 @@ export async function getAdminSession(token?: string, options: { bypassCache?: b
   const resolvedRole = whitelisted ? whitelisted.role : session.admin.role;
   const resolvedAccessLevel =
     whitelisted?.accessLevel ?? (session.admin.role === "ADMIN" ? "SUPER_ADMIN" : "MANAGER");
+  const resolvedName = session.admin.name?.trim() || whitelisted?.name || "";
 
   writeSessionCache(tokenHash, {
     id: session.admin.id,
     username: session.admin.username,
+    name: resolvedName,
     email: session.admin.email,
     role: resolvedRole,
     accessLevel: resolvedAccessLevel,
@@ -332,6 +347,7 @@ export async function getAdminSession(token?: string, options: { bypassCache?: b
   return {
     id: session.admin.id,
     username: session.admin.username,
+    name: resolvedName,
     email: session.admin.email,
     role: resolvedRole,
     accessLevel: resolvedAccessLevel,
