@@ -1,4 +1,4 @@
-import "dotenv/config";
+import "./src/config/loadEnv";
 import { defineConfig } from "prisma/config";
 import { migrationUrl } from "./src/config/databaseConfig";
 

@@ -3,10 +3,18 @@ import type { PoolConfig } from "pg";
 type Environment = Record<string, string | undefined>;
 
 export function neonUrl(value: string | undefined, name: string, pooled: boolean): URL {
-  if (!value) throw new Error(`${name} is required.`);
+  let cleaned = value?.trim();
+  if (
+    cleaned &&
+    ((cleaned.startsWith('"') && cleaned.endsWith('"')) ||
+      (cleaned.startsWith("'") && cleaned.endsWith("'")))
+  ) {
+    cleaned = cleaned.slice(1, -1).trim();
+  }
+  if (!cleaned) throw new Error(`${name} is required.`);
   let url: URL;
   try {
-    url = new URL(value);
+    url = new URL(cleaned);
   } catch {
     throw new Error(`${name} must be a valid PostgreSQL URL.`);
   }
@@ -28,7 +36,7 @@ export function neonUrl(value: string | undefined, name: string, pooled: boolean
     throw new Error(`${name} must set sslmode=require or sslmode=verify-full.`);
   }
   for (const key of url.searchParams.keys()) {
-    if (!["sslmode", "channel_binding"].includes(key)) {
+    if (!["sslmode", "channel_binding", "pgbouncer", "connect_timeout"].includes(key)) {
       throw new Error(
         `${name} contains unsupported connection parameters. Use sslmode and optional channel_binding only.`,
       );
@@ -48,6 +56,8 @@ export function databasePoolConfig(env: Environment = process.env): PoolConfig {
   // pg URL SSL parameters override the ssl object. Explicitly verify certificates.
   url.searchParams.delete("sslmode");
   url.searchParams.delete("channel_binding");
+  url.searchParams.delete("pgbouncer");
+  url.searchParams.delete("connect_timeout");
   return {
     connectionString: url.toString(),
     ssl: { rejectUnauthorized: true },

@@ -5,7 +5,7 @@ services:
     plan: starter
     region: frankfurt
     branch: render-fix
-    installCommand: npm install --include=dev
+    installCommand: npm install --include=dev && npm --prefix server install --include=dev && npm --prefix client install --include=dev
     buildCommand: npm run build && npm run db:migrate
     startCommand: npm start
     healthCheckPath: /api/health
@@ -21,6 +21,10 @@ services:
       - key: DB_POOL_QUERY_TIMEOUT_MS
         value: "30000"
       - key: CLIENT_URL
+        sync: false
+      - key: PUBLIC_APP_URL
+        sync: false
+      - key: REMINDER_JOB_SECRET
         sync: false
       - key: DATABASE_URL
         sync: false

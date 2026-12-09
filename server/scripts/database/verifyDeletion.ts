@@ -107,7 +107,7 @@ async function main() {
     );
     await deleteCustomerData(customer.id);
     assert.equal(await getCustomerById(customer.id), null);
-    assert.equal((await searchCustomers(undefined, customer.name)).length, 0);
+    assert.equal((await searchCustomers(undefined, customer.name)).customers.length, 0);
     const trash = await listTrash();
     assert.ok(trash.customers.some((row) => row.id === customer.id));
     assert.ok(!trash.purchases.some((row) => row.customerId === customer.id));

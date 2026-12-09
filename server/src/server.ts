@@ -1,9 +1,9 @@
-import "dotenv/config";
+import "./config/loadEnv";
 import dns from "node:dns";
 import app from "./app";
 import { prisma, warmUpDatabase } from "./config/database";
 import { sessionSecret } from "./config/authConfig";
-import { logError } from "./utils/logError";
+import { extractErrorCode, logError } from "./utils/logError";
 import { getShopId } from "./services/shopService";
 import { getPublicAppBaseUrl } from "./services/shortLinkService";
 
@@ -33,7 +33,16 @@ const server = app.listen(PORT, HOST, () => {
   // Warm NeonDB pool with SELECT 1 (retried) then cache the shop ID, without blocking health checks.
   void warmUpDatabase()
     .then(() => getShopId())
-    .catch((error) => logError("Database startup warm-up failed", error));
+    .catch((error) => {
+      const code = extractErrorCode(error);
+      const message = error instanceof Error ? error.message : String(error ?? "");
+      if (code === "P2021" || code === "P2022" || message.includes("CRM shop not found")) {
+        console.error(
+          "[db:setup] Database schema or shop is missing on the configured NeonDB. Run: npm run db:setup",
+        );
+      }
+      logError("Database startup warm-up failed", error);
+    });
 });
 
 let stopping = false;

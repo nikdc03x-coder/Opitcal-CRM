@@ -43,6 +43,15 @@ test("connection validation rejects legacy stores, non-Neon hosts, unsafe TLS an
   }
 });
 
+test("connection validation accepts trimmed quotes and harmless Neon pool/timeout parameters", () => {
+  const quoted = databasePoolConfig({
+    DATABASE_URL: `  "${TEST_DATABASE_URL}&pgbouncer=true&connect_timeout=15"  `,
+  });
+  const parsed = new URL(quoted.connectionString!);
+  assert.equal(parsed.searchParams.has("pgbouncer"), false);
+  assert.equal(parsed.searchParams.has("connect_timeout"), false);
+});
+
 test("migrations require the direct endpoint of the same Neon database", () => {
   const env = {
     DATABASE_URL: TEST_DATABASE_URL,

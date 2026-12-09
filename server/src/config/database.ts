@@ -1,4 +1,4 @@
-import "dotenv/config";
+import "./loadEnv";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "../generated/prisma/client";
 import { databasePoolConfig } from "./databaseConfig";
