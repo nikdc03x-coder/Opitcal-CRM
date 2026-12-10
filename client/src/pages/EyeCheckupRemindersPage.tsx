@@ -62,7 +62,7 @@ import { theme as lightTheme } from "../theme/theme";
 
 import {
   fetchReminderDashboard,
-  fetchDueReminders,
+  fetchDueRemindersPage,
   fetchUpcomingReminders,
   fetchReminderHistory,
   fetchReminderSequences,
@@ -84,11 +84,14 @@ import {
   sendEarlyReminder,
   fetchShortLinks,
   type DueReminderItem,
+  type DueRemindersPageResponse,
   type ReminderHistoryItem,
   type ReminderSequenceItem,
   type ReminderDashboardData,
   type ShortLinkItem,
+  type ShortLinksResponse,
 } from "../services/reminderApi";
+import { fetchSwr, getSwrData } from "../services/swrCache";
 
 export default function EyeCheckupRemindersPage() {
   const [searchParams] = useSearchParams();
@@ -106,18 +109,35 @@ export default function EyeCheckupRemindersPage() {
     return urlSearchParam ? 1 : 0;
   });
 
-  const [loading, setLoading] = useState(true);
+  const DUE_SERVER_LIMIT = 100;
+  const initialDashboard = getSwrData<ReminderDashboardData>("reminders:dashboard")?.data ?? null;
+  const initialDuePage = getSwrData<DueRemindersPageResponse>(
+    `reminders:due:${urlSearchParam.trim()}:1`,
+  )?.data;
+
+  const [loading, setLoading] = useState(() => !initialDashboard);
   const [syncing, setSyncing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
-  const [lastUpdatedAt, setLastUpdatedAt] = useState<string | null>(null);
+  const [lastUpdatedAt, setLastUpdatedAt] = useState<string | null>(
+    () => initialDashboard?.syncedAt ?? null,
+  );
 
-  // Dashboard Data
-  const [dashboard, setDashboard] = useState<ReminderDashboardData | null>(null);
-  const [dueList, setDueList] = useState<DueReminderItem[]>([]);
-  const [upcomingList, setUpcomingList] = useState<DueReminderItem[]>([]);
-  const [historyList, setHistoryList] = useState<ReminderHistoryItem[]>([]);
-  const [sequences, setSequences] = useState<ReminderSequenceItem[]>([]);
+  // Dashboard Data (seeded from SWR cache for instant tab revisit)
+  const [dashboard, setDashboard] = useState<ReminderDashboardData | null>(initialDashboard);
+  const [dueList, setDueList] = useState<DueReminderItem[]>(() => initialDuePage?.data ?? []);
+  const [dueTotalCount, setDueTotalCount] = useState<number>(() => initialDuePage?.totalCount ?? 0);
+  const [dueTotalPages, setDueTotalPages] = useState<number>(() => initialDuePage?.totalPages ?? 1);
+  const [dueServerPage, setDueServerPage] = useState<number>(1);
+  const [upcomingList, setUpcomingList] = useState<DueReminderItem[]>(
+    () => getSwrData<DueReminderItem[]>("reminders:upcoming:")?.data ?? [],
+  );
+  const [historyList, setHistoryList] = useState<ReminderHistoryItem[]>(
+    () => getSwrData<ReminderHistoryItem[]>("reminders:history::")?.data ?? [],
+  );
+  const [sequences, setSequences] = useState<ReminderSequenceItem[]>(
+    () => getSwrData<ReminderSequenceItem[]>("reminders:sequences:PAUSED:")?.data ?? [],
+  );
 
   // Search & Filters per section
   const [dueSearchQuery, setDueSearchQuery] = useState(urlSearchParam);
@@ -135,8 +155,22 @@ export default function EyeCheckupRemindersPage() {
     sequence: "",
   });
 
+  // Pagination & multi-selection declared before effects that reset them on search change
+  const [duePage, setDuePage] = useState(0);
+  const [dueRowsPerPage, setDueRowsPerPage] = useState(10);
+  const [historyPage, setHistoryPage] = useState(0);
+  const [historyRowsPerPage, setHistoryRowsPerPage] = useState(10);
+  const [selectedDueIds, setSelectedDueIds] = useState<string[]>([]);
+  const prevDueSearchRef = useRef(urlSearchParam);
+
   useEffect(() => {
     const timer = window.setTimeout(() => {
+      if (prevDueSearchRef.current !== dueSearchQuery) {
+        prevDueSearchRef.current = dueSearchQuery;
+        setDueServerPage(1);
+        setDuePage(0);
+        setSelectedDueIds([]);
+      }
       setDebouncedSearch({
         due: dueSearchQuery,
         upcoming: upcomingSearchQuery,
@@ -163,14 +197,7 @@ export default function EyeCheckupRemindersPage() {
     severity: "success" | "info" | "warning" | "error";
   }>({ open: false, message: "", severity: "success" });
 
-  // Pagination
-  const [duePage, setDuePage] = useState(0);
-  const [dueRowsPerPage, setDueRowsPerPage] = useState(10);
-  const [historyPage, setHistoryPage] = useState(0);
-  const [historyRowsPerPage, setHistoryRowsPerPage] = useState(10);
-
   // Multi-selection for bulk manual sending / removal
-  const [selectedDueIds, setSelectedDueIds] = useState<string[]>([]);
   const [bulkQueue, setBulkQueue] = useState<DueReminderItem[]>([]);
   const [bulkQueueIndex, setBulkQueueIndex] = useState<number | null>(null);
   const bulkStatsRef = useRef<{ confirmed: number; skipped: number }>({ confirmed: 0, skipped: 0 });
@@ -288,107 +315,214 @@ export default function EyeCheckupRemindersPage() {
     "OPTED_IN" | "OPTED_OUT" | "UNSPECIFIED"
   >("UNSPECIFIED");
 
-  // Fetch all dashboard & tab data resiliently (partial failures never blank out other sections)
-  const loadAll = useCallback(async () => {
-    try {
-      setLoading(true);
-      setError(null);
-      const results = await Promise.allSettled([
-        fetchReminderDashboard(),
-        fetchDueReminders(debouncedSearch.due),
-        fetchUpcomingReminders(debouncedSearch.upcoming),
-        fetchReminderHistory(debouncedSearch.history, historyStatusFilter),
-        fetchReminderSequences(sequenceStatusFilter, debouncedSearch.sequence),
-        fetchShortLinks(),
-      ]);
+  // Fetch dashboard + active tab data lazily (using SWR cache across tab switches)
+  const loadAll = useCallback(
+    async (options?: { force?: boolean; includeAllTabs?: boolean }) => {
+      const opts =
+        options && typeof options === "object" && !("nativeEvent" in options) ? options : undefined;
+      const force = Boolean(opts?.force);
+      const includeAll = Boolean(opts?.includeAllTabs);
+      try {
+        const dashKey = "reminders:dashboard";
+        const dueKey = `reminders:due:${debouncedSearch.due.trim()}:${dueServerPage}`;
+        const upcomingKey = `reminders:upcoming:${debouncedSearch.upcoming.trim()}`;
+        const historyKey = `reminders:history:${debouncedSearch.history.trim()}:${historyStatusFilter}`;
+        const seqKey = `reminders:sequences:${sequenceStatusFilter}:${debouncedSearch.sequence.trim()}`;
+        const shortKey = "reminders:shortlinks";
 
-      const failures: string[] = [];
+        if (!getSwrData(dashKey)) {
+          setLoading(true);
+        }
+        setError(null);
 
-      if (results[0].status === "fulfilled") {
-        const dashData = results[0].value;
-        setDashboard(dashData);
-        setSelectedMode(dashData.mode);
-        setOptOutKeywords(dashData.optOutKeywords);
-      } else {
-        failures.push(
-          results[0].reason instanceof Error ? results[0].reason.message : "Dashboard stats",
-        );
+        const needDue = includeAll || tabIndex === 1 || tabIndex === 0;
+        const needUpcoming = includeAll || tabIndex === 2;
+        const needHistory = includeAll || tabIndex === 3;
+        const needSeq = includeAll || tabIndex === 4;
+        const needShortLinks = includeAll || tabIndex === 6;
+
+        const tasks: Array<{
+          label: string;
+          run: Promise<unknown>;
+          apply: (val: unknown) => void;
+        }> = [
+          {
+            label: "Dashboard stats",
+            run: fetchSwr(dashKey, fetchReminderDashboard, { ttlMs: 20_000, force }),
+            apply: (val) => {
+              const dashData = val as ReminderDashboardData;
+              setDashboard(dashData);
+              setSelectedMode(dashData.mode);
+              setOptOutKeywords(dashData.optOutKeywords);
+            },
+          },
+        ];
+
+        if (needDue) {
+          const cachedDue = !force ? getSwrData<DueRemindersPageResponse>(dueKey) : null;
+          if (cachedDue) {
+            setDueList(cachedDue.data.data);
+            setDueTotalCount(cachedDue.data.totalCount);
+            setDueTotalPages(cachedDue.data.totalPages);
+          }
+          tasks.push({
+            label: "Due reminders",
+            run: fetchSwr(
+              dueKey,
+              () => fetchDueRemindersPage(debouncedSearch.due, dueServerPage, DUE_SERVER_LIMIT),
+              { ttlMs: 20_000, force },
+            ),
+            apply: (val) => {
+              const pageRes = val as DueRemindersPageResponse;
+              setDueList(pageRes.data);
+              setDueTotalCount(pageRes.totalCount);
+              setDueTotalPages(pageRes.totalPages);
+            },
+          });
+        }
+
+        if (needUpcoming) {
+          const cachedUpcoming = !force ? getSwrData<DueReminderItem[]>(upcomingKey) : null;
+          if (cachedUpcoming) setUpcomingList(cachedUpcoming.data);
+          tasks.push({
+            label: "Upcoming reminders",
+            run: fetchSwr(upcomingKey, () => fetchUpcomingReminders(debouncedSearch.upcoming), {
+              ttlMs: 20_000,
+              force,
+            }),
+            apply: (val) => setUpcomingList(val as DueReminderItem[]),
+          });
+        }
+
+        if (needHistory) {
+          const cachedHistory = !force ? getSwrData<ReminderHistoryItem[]>(historyKey) : null;
+          if (cachedHistory) setHistoryList(cachedHistory.data);
+          tasks.push({
+            label: "Reminder history",
+            run: fetchSwr(
+              historyKey,
+              () => fetchReminderHistory(debouncedSearch.history, historyStatusFilter),
+              { ttlMs: 20_000, force },
+            ),
+            apply: (val) => setHistoryList(val as ReminderHistoryItem[]),
+          });
+        }
+
+        if (needSeq) {
+          const cachedSeq = !force ? getSwrData<ReminderSequenceItem[]>(seqKey) : null;
+          if (cachedSeq) setSequences(cachedSeq.data);
+          tasks.push({
+            label: "Sequences",
+            run: fetchSwr(
+              seqKey,
+              () => fetchReminderSequences(sequenceStatusFilter, debouncedSearch.sequence),
+              { ttlMs: 20_000, force },
+            ),
+            apply: (val) => setSequences(val as ReminderSequenceItem[]),
+          });
+        }
+
+        if (needShortLinks) {
+          const cachedShort = !force ? getSwrData<ShortLinksResponse>(shortKey) : null;
+          if (cachedShort) {
+            setShortLinks(cachedShort.data.links);
+            setShortLinksLocalhost(cachedShort.data.isLocalhost);
+          }
+          tasks.push({
+            label: "Short links",
+            run: fetchSwr(shortKey, fetchShortLinks, { ttlMs: 60_000, force }),
+            apply: (val) => {
+              const sl = val as ShortLinksResponse;
+              setShortLinks(sl.links);
+              setShortLinksLocalhost(sl.isLocalhost);
+            },
+          });
+        }
+
+        const results = await Promise.allSettled(tasks.map((t) => t.run));
+        const failures: string[] = [];
+        results.forEach((res, idx) => {
+          if (res.status === "fulfilled") {
+            tasks[idx].apply(res.value);
+          } else {
+            failures.push(res.reason instanceof Error ? res.reason.message : tasks[idx].label);
+          }
+        });
+
+        if (failures.length < results.length) {
+          setLastUpdatedAt(new Date().toISOString());
+        }
+
+        if (failures.length > 0) {
+          setError(
+            failures.length === 1
+              ? `Failed to refresh section: ${failures[0]}`
+              : `Some reminder sections could not load (${failures.length}). ${failures[0]}`,
+          );
+        }
+      } catch (err: unknown) {
+        setError(err instanceof Error ? err.message : "Failed to load reminder dashboard data");
+      } finally {
+        setLoading(false);
       }
+    },
+    [
+      tabIndex,
+      dueServerPage,
+      debouncedSearch.due,
+      debouncedSearch.upcoming,
+      debouncedSearch.history,
+      historyStatusFilter,
+      sequenceStatusFilter,
+      debouncedSearch.sequence,
+    ],
+  );
 
-      if (results[1].status === "fulfilled") {
-        setDueList(results[1].value);
-      } else {
-        failures.push(
-          results[1].reason instanceof Error ? results[1].reason.message : "Due reminders",
-        );
-      }
-
-      if (results[2].status === "fulfilled") {
-        setUpcomingList(results[2].value);
-      } else {
-        failures.push(
-          results[2].reason instanceof Error ? results[2].reason.message : "Upcoming reminders",
-        );
-      }
-
-      if (results[3].status === "fulfilled") {
-        setHistoryList(results[3].value);
-      } else {
-        failures.push(
-          results[3].reason instanceof Error ? results[3].reason.message : "Reminder history",
-        );
-      }
-
-      if (results[4].status === "fulfilled") {
-        setSequences(results[4].value);
-      } else {
-        failures.push(results[4].reason instanceof Error ? results[4].reason.message : "Sequences");
-      }
-
-      if (results[5].status === "fulfilled") {
-        setShortLinks(results[5].value.links);
-        setShortLinksLocalhost(results[5].value.isLocalhost);
-      }
-
-      if (failures.length < results.length) {
-        setLastUpdatedAt(new Date().toISOString());
-      }
-
-      if (failures.length > 0) {
-        setError(
-          failures.length === 1
-            ? `Failed to refresh section: ${failures[0]}`
-            : `Some reminder sections could not load (${failures.length}). ${failures[0]}`,
-        );
-      }
-    } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : "Failed to load reminder dashboard data");
-    } finally {
-      setLoading(false);
-    }
-  }, [
-    debouncedSearch.due,
-    debouncedSearch.upcoming,
-    debouncedSearch.history,
-    historyStatusFilter,
-    sequenceStatusFilter,
-    debouncedSearch.sequence,
-  ]);
-
-  // Lightweight refresh after queue mutations (skips static short-links & unchanged upcoming list).
+  // Lightweight refresh after queue mutations
   const refreshQueues = useCallback(async () => {
     const results = await Promise.allSettled([
-      fetchReminderDashboard(),
-      fetchDueReminders(debouncedSearch.due),
-      fetchReminderHistory(debouncedSearch.history, historyStatusFilter),
-      fetchReminderSequences(sequenceStatusFilter, debouncedSearch.sequence),
+      fetchSwr("reminders:dashboard", fetchReminderDashboard, { force: true }),
+      fetchSwr(
+        `reminders:due:${debouncedSearch.due.trim()}:${dueServerPage}`,
+        () => fetchDueRemindersPage(debouncedSearch.due, dueServerPage, DUE_SERVER_LIMIT),
+        { force: true },
+      ),
+      ...(tabIndex === 3
+        ? [
+            fetchSwr(
+              `reminders:history:${debouncedSearch.history.trim()}:${historyStatusFilter}`,
+              () => fetchReminderHistory(debouncedSearch.history, historyStatusFilter),
+              { force: true },
+            ),
+          ]
+        : []),
+      ...(tabIndex === 4
+        ? [
+            fetchSwr(
+              `reminders:sequences:${sequenceStatusFilter}:${debouncedSearch.sequence.trim()}`,
+              () => fetchReminderSequences(sequenceStatusFilter, debouncedSearch.sequence),
+              { force: true },
+            ),
+          ]
+        : []),
     ]);
-    if (results[0].status === "fulfilled") setDashboard(results[0].value);
-    if (results[1].status === "fulfilled") setDueList(results[1].value);
-    if (results[2].status === "fulfilled") setHistoryList(results[2].value);
-    if (results[3].status === "fulfilled") setSequences(results[3].value);
+    if (results[0]?.status === "fulfilled") setDashboard(results[0].value as ReminderDashboardData);
+    if (results[1]?.status === "fulfilled") {
+      const pageRes = results[1].value as DueRemindersPageResponse;
+      setDueList(pageRes.data);
+      setDueTotalCount(pageRes.totalCount);
+      setDueTotalPages(pageRes.totalPages);
+    }
+    if (tabIndex === 3 && results[2]?.status === "fulfilled") {
+      setHistoryList(results[2].value as ReminderHistoryItem[]);
+    }
+    if (tabIndex === 4 && results[2]?.status === "fulfilled") {
+      setSequences(results[2].value as ReminderSequenceItem[]);
+    }
     setLastUpdatedAt(new Date().toISOString());
   }, [
+    tabIndex,
+    dueServerPage,
     debouncedSearch.due,
     debouncedSearch.history,
     historyStatusFilter,
@@ -1533,7 +1667,8 @@ export default function EyeCheckupRemindersPage() {
               sx={{ alignItems: "center", flexWrap: "wrap", gap: 1 }}
             >
               <Typography variant="subtitle1" sx={{ fontWeight: 700 }}>
-                Due Reminders Ready to Send ({filteredDueList.length})
+                Due Reminders Ready to Send ({filteredDueList.length}
+                {dueTotalCount > dueList.length ? ` of ${dueTotalCount}` : ""})
               </Typography>
               <Stack direction="row" spacing={0.75}>
                 <Chip
@@ -1597,14 +1732,20 @@ export default function EyeCheckupRemindersPage() {
                 onKeyDown={(e) => e.key === "Enter" && void loadAll()}
                 sx={{ width: 260 }}
               />
-              <Button variant="outlined" size="small" onClick={() => void loadAll()}>
+              <Button variant="outlined" size="small" onClick={() => void loadAll({ force: true })}>
                 Search
               </Button>
             </Stack>
 
-            <Stack direction="row" spacing={1}>
+            <Stack direction="row" spacing={1} sx={{ alignItems: "center", flexWrap: "wrap" }}>
               {selectedDueIds.length > 0 && (
                 <>
+                  <Chip
+                    size="small"
+                    color="primary"
+                    variant="outlined"
+                    label={`Selected ${selectedDueIds.length} of ${filteredDueList.length} on page ${dueServerPage}`}
+                  />
                   <Button
                     variant="contained"
                     color="success"
@@ -1818,18 +1959,66 @@ export default function EyeCheckupRemindersPage() {
                 </TableBody>
               </Table>
 
-              <TablePagination
-                rowsPerPageOptions={[5, 10, 25]}
-                component="div"
-                count={filteredDueList.length}
-                rowsPerPage={dueRowsPerPage}
-                page={duePage}
-                onPageChange={(_, p) => setDuePage(p)}
-                onRowsPerPageChange={(e) => {
-                  setDueRowsPerPage(parseInt(e.target.value, 10));
-                  setDuePage(0);
+              <Stack
+                direction={{ xs: "column", sm: "row" }}
+                spacing={1}
+                sx={{
+                  px: 2,
+                  py: 1,
+                  alignItems: { sm: "center" },
+                  justifyContent: "space-between",
+                  borderTop: "1px solid",
+                  borderColor: "divider",
                 }}
-              />
+              >
+                {dueTotalPages > 1 ? (
+                  <Stack direction="row" spacing={1} sx={{ alignItems: "center" }}>
+                    <Button
+                      size="small"
+                      variant="outlined"
+                      disabled={dueServerPage <= 1}
+                      onClick={() => {
+                        setDueServerPage((p) => Math.max(1, p - 1));
+                        setDuePage(0);
+                        setSelectedDueIds([]);
+                      }}
+                    >
+                      Prev 100
+                    </Button>
+                    <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 600 }}>
+                      Server Page {dueServerPage} of {dueTotalPages} ({dueTotalCount} total due)
+                    </Typography>
+                    <Button
+                      size="small"
+                      variant="outlined"
+                      disabled={dueServerPage >= dueTotalPages}
+                      onClick={() => {
+                        setDueServerPage((p) => Math.min(dueTotalPages, p + 1));
+                        setDuePage(0);
+                        setSelectedDueIds([]);
+                      }}
+                    >
+                      Next 100
+                    </Button>
+                  </Stack>
+                ) : (
+                  <Typography variant="caption" color="text.secondary">
+                    Showing {filteredDueList.length} of {dueTotalCount || dueList.length} due
+                  </Typography>
+                )}
+                <TablePagination
+                  rowsPerPageOptions={[10, 25, 50, 100]}
+                  component="div"
+                  count={filteredDueList.length}
+                  rowsPerPage={dueRowsPerPage}
+                  page={duePage}
+                  onPageChange={(_, p) => setDuePage(p)}
+                  onRowsPerPageChange={(e) => {
+                    setDueRowsPerPage(parseInt(e.target.value, 10));
+                    setDuePage(0);
+                  }}
+                />
+              </Stack>
             </Card>
           )}
         </Box>

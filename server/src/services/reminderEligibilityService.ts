@@ -6,6 +6,7 @@ import {
 } from "./reminderUtils";
 import { getShopShortLinkVariables } from "./shortLinkService";
 import { shopToday, shopAddDays, formatShopDate } from "../utils/date";
+import { invalidateReadCache } from "../utils/readCache";
 
 export interface SyncReminderOptions {
   shopId: string;
@@ -321,6 +322,12 @@ export async function syncReminderEligibility(
       scheduledFor: { lt: nextDay },
     },
   });
+
+  invalidateReadCache([
+    `reminders:dashboard:${shopId}`,
+    `reminders:due:${shopId}`,
+    `customers:${shopId}`,
+  ]);
 
   return {
     shopId,

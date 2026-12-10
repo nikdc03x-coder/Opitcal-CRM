@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { prisma } from "../config/database";
 import { getShopId } from "./shopService";
+import { cachedRead } from "../utils/readCache";
 
 import type {
   CreateCustomerInput,
@@ -53,45 +54,52 @@ export async function searchCustomers(phone?: string, name?: string, page = 1, l
 
   const skip = (page - 1) * limit;
 
-  const [customers, totalCount] = await Promise.all([
-    prisma.customer.findMany({
-      where,
-      select: {
-        id: true,
-        name: true,
-        mobNumber: true,
-        gender: true,
-        createdAt: true,
-        _count: {
-          select: {
-            records: {
-              where: { deletionGroupId: null, deletedAt: null },
+  const runQuery = async () => {
+    const [customers, totalCount] = await Promise.all([
+      prisma.customer.findMany({
+        where,
+        select: {
+          id: true,
+          name: true,
+          mobNumber: true,
+          gender: true,
+          createdAt: true,
+          _count: {
+            select: {
+              records: {
+                where: { deletionGroupId: null, deletedAt: null },
+              },
             },
           },
+          records: {
+            where: { deletionGroupId: null, deletedAt: null },
+            select: { purchaseDate: true },
+            orderBy: [{ purchaseDate: "desc" }, { createdAt: "desc" }],
+            take: 1,
+          },
+          reminderSequences: {
+            where: { status: { in: ["SCHEDULED", "IN_PROGRESS", "PAUSED"] } },
+            select: { status: true, currentStep: true, eligibilityDate: true },
+            orderBy: { eligibilityDate: "asc" },
+            take: 1,
+          },
         },
-        records: {
-          where: { deletionGroupId: null, deletedAt: null },
-          select: { purchaseDate: true },
-          orderBy: [{ purchaseDate: "desc" }, { createdAt: "desc" }],
-          take: 1,
+        orderBy: {
+          createdAt: "desc",
         },
-        reminderSequences: {
-          where: { status: { in: ["SCHEDULED", "IN_PROGRESS", "PAUSED"] } },
-          select: { status: true, currentStep: true, eligibilityDate: true },
-          orderBy: { eligibilityDate: "asc" },
-          take: 1,
-        },
-      },
-      orderBy: {
-        createdAt: "desc",
-      },
-      skip,
-      take: limit,
-    }),
-    prisma.customer.count({ where }),
-  ]);
+        skip,
+        take: limit,
+      }),
+      prisma.customer.count({ where }),
+    ]);
 
-  return { customers, totalCount, page, limit };
+    return { customers, totalCount, page, limit };
+  };
+
+  if (!rawPhone && !name && page === 1) {
+    return cachedRead(`customers:${shopId}:p1:${limit}`, 15_000, runQuery);
+  }
+  return runQuery();
 }
 
 export async function getCustomerById(id: string) {

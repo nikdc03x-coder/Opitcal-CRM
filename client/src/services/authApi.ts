@@ -1,6 +1,7 @@
 import type { Admin } from "../models/auth";
 
 import { ApiError, apiFetch, setBearerToken } from "./http";
+import { clearSwrCache } from "./swrCache";
 
 /**
  * Optical CRM — Admin Authentication API
@@ -126,5 +127,6 @@ export async function logoutAdmin() {
     });
   } finally {
     setBearerToken(null);
+    clearSwrCache();
   }
 }

@@ -1,5 +1,6 @@
 import express from "express";
 import cors from "cors";
+import compression from "compression";
 import { rateLimit } from "express-rate-limit";
 import fs from "node:fs";
 import path from "node:path";
@@ -20,11 +21,13 @@ import shortLinkRoutes from "./routes/shortLinkRoutes";
 import { requireAdmin } from "./middleware/auth";
 import { errorHandler } from "./middleware/errorHandler";
 import { clientOrigin, isAllowedOrigin } from "./config/authConfig";
+import { invalidateReadCache } from "./utils/readCache";
 
 // Create and configure the CRM application.
 const app = express();
 app.disable("x-powered-by");
 app.disable("etag");
+app.use(compression({ threshold: 1024 }));
 const proxyHops = Number(process.env.TRUST_PROXY_HOPS ?? 1);
 if (!Number.isInteger(proxyHops) || proxyHops < 0 || proxyHops > 5)
   throw new Error("TRUST_PROXY_HOPS must be between 0 and 5.");
@@ -92,6 +95,18 @@ app.use((_req, res, next) => {
 
 app.use("/api", (_req, res, next) => {
   res.setHeader("Cache-Control", "no-store");
+  next();
+});
+
+const MUTATING_METHODS = new Set(["POST", "PATCH", "PUT", "DELETE"]);
+app.use(["/api/customers", "/api/orders", "/api/catalog", "/api/reminders"], (req, res, next) => {
+  if (MUTATING_METHODS.has(req.method)) {
+    res.on("finish", () => {
+      if (res.statusCode < 400) {
+        invalidateReadCache();
+      }
+    });
+  }
   next();
 });
 

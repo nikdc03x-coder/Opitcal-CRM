@@ -1,5 +1,6 @@
 import { prisma } from "../config/database";
 import { HttpError } from "../utils/errors";
+import { cachedRead, invalidateReadCache, isReadCacheEnabled } from "../utils/readCache";
 
 export const DEFAULT_SHORT_LINKS = [
   {
@@ -66,23 +67,56 @@ export function buildShortUrl(slug: string): string {
   return `${baseUrl}/r/${slug}`;
 }
 
+const ensuredShortLinkShops = new Set<string>();
+const ensuringShortLinkShops = new Map<string, Promise<void>>();
+
 /**
  * Ensures the default 'review' and 'insta' short links exist for a shop.
+ * Memoized per process so GET endpoints avoid repeating upsert writes.
  */
 export async function ensureDefaultShortLinks(shopId: string) {
-  for (const item of DEFAULT_SHORT_LINKS) {
-    await prisma.shortLink.upsert({
-      where: { slug: item.slug },
-      create: {
-        shopId,
-        slug: item.slug,
-        title: item.title,
-        targetUrl: item.targetUrl,
-        isActive: true,
-      },
-      update: {},
-    });
+  if (isReadCacheEnabled() && ensuredShortLinkShops.has(shopId)) {
+    return;
   }
+  const existingPromise = ensuringShortLinkShops.get(shopId);
+  if (existingPromise) {
+    return existingPromise;
+  }
+
+  const run = (async () => {
+    const existing = await prisma.shortLink.findMany({
+      where: { shopId, slug: { in: DEFAULT_SHORT_LINKS.map((d) => d.slug) } },
+      select: { slug: true },
+    });
+    const present = new Set(existing.map((e) => e.slug));
+    for (const item of DEFAULT_SHORT_LINKS) {
+      if (present.has(item.slug)) continue;
+      await prisma.shortLink.upsert({
+        where: { slug: item.slug },
+        create: {
+          shopId,
+          slug: item.slug,
+          title: item.title,
+          targetUrl: item.targetUrl,
+          isActive: true,
+        },
+        update: {},
+      });
+    }
+    if (isReadCacheEnabled()) {
+      ensuredShortLinkShops.add(shopId);
+    }
+  })().finally(() => {
+    ensuringShortLinkShops.delete(shopId);
+  });
+
+  ensuringShortLinkShops.set(shopId, run);
+  return run;
+}
+
+export function invalidateShortLinkVariablesCache(shopId: string): void {
+  ensuredShortLinkShops.delete(shopId);
+  invalidateReadCache(`shortlinks:${shopId}`);
 }
 
 /**
@@ -94,18 +128,20 @@ export async function getShopShortLinkVariables(shopId: string): Promise<{
   isLocalhost: boolean;
   baseUrl: string;
 }> {
-  await ensureDefaultShortLinks(shopId);
-  const { baseUrl, isLocalhost } = getPublicAppBaseUrl();
-  const links = await prisma.shortLink.findMany({
-    where: { shopId, isActive: true, slug: { in: ["review", "insta"] } },
-    select: { slug: true },
-  });
-  const activeSlugs = new Set(links.map((l) => l.slug));
+  return cachedRead(`shortlinks:${shopId}`, 60_000, async () => {
+    await ensureDefaultShortLinks(shopId);
+    const { baseUrl, isLocalhost } = getPublicAppBaseUrl();
+    const links = await prisma.shortLink.findMany({
+      where: { shopId, isActive: true, slug: { in: ["review", "insta"] } },
+      select: { slug: true },
+    });
+    const activeSlugs = new Set(links.map((l) => l.slug));
 
-  return {
-    reviewLink: activeSlugs.has("review") ? `${baseUrl}/r/review` : "",
-    instaLink: activeSlugs.has("insta") ? `${baseUrl}/r/insta` : "",
-    isLocalhost,
-    baseUrl,
-  };
+    return {
+      reviewLink: activeSlugs.has("review") ? `${baseUrl}/r/review` : "",
+      instaLink: activeSlugs.has("insta") ? `${baseUrl}/r/insta` : "",
+      isLocalhost,
+      baseUrl,
+    };
+  });
 }

@@ -58,7 +58,8 @@ import brandLogo from "../assets/ho-crm-logo.png";
 import type { AdminOutletContext } from "../app/RequireAdmin";
 import type { AnalyticsOverview } from "../models/analytics";
 import { analyticsUrl, getAnalytics } from "../services/analyticsApi";
-import { fetchReminderDashboard } from "../services/reminderApi";
+import { fetchReminderDashboard, type ReminderDashboardData } from "../services/reminderApi";
+import { fetchSwr, getSwrData } from "../services/swrCache";
 import {
   analyticsCount,
   analyticsMoney,
@@ -324,19 +325,61 @@ export default function DashboardPage() {
   const [chartType, setChartType] = useState<ChartType>("pie");
   const [refreshTick, setRefreshTick] = useState(0);
 
-  // KPI state (Today + Month + Due Reminders)
-  const [todayData, setTodayData] = useState<AnalyticsOverview | null>(null);
-  const [monthData, setMonthData] = useState<AnalyticsOverview | null>(null);
-  const [dueReminders, setDueReminders] = useState<number | null>(null);
-  const [kpiLoading, setKpiLoading] = useState(true);
+  const todayUrl = useMemo(
+    () => analyticsUrl("overview", { period: "date", date: today, top: "5" }),
+    [today],
+  );
+  const monthUrl = useMemo(
+    () =>
+      analyticsUrl("overview", {
+        period: "selectedMonth",
+        month: currentMonth,
+        trendGrain: "weekly",
+        top: "5",
+      }),
+    [currentMonth],
+  );
+  const selectedPeriodUrl = useMemo(() => {
+    const params =
+      period === "week"
+        ? { period: "week", trendGrain: "daily", top: "5" }
+        : period === "year"
+          ? { period: "selectedYear", year: currentYear, trendGrain: "monthly", top: "5" }
+          : { period: "selectedMonth", month: currentMonth, trendGrain: "weekly", top: "5" };
+    return analyticsUrl("overview", params);
+  }, [period, currentMonth, currentYear]);
+
+  // KPI state (Today + Month + Due Reminders), seeded from in-memory SWR cache for instant tab switches
+  const [todayData, setTodayData] = useState<AnalyticsOverview | null>(
+    () => getSwrData<AnalyticsOverview>(`analytics:${todayUrl}`)?.data ?? null,
+  );
+  const [monthData, setMonthData] = useState<AnalyticsOverview | null>(
+    () => getSwrData<AnalyticsOverview>(`analytics:${monthUrl}`)?.data ?? null,
+  );
+  const [dueReminders, setDueReminders] = useState<number | null>(
+    () => getSwrData<ReminderDashboardData>("reminders:dashboard")?.data?.stats?.due ?? null,
+  );
+  const [kpiLoading, setKpiLoading] = useState(
+    () =>
+      !getSwrData<AnalyticsOverview>(`analytics:${todayUrl}`) ||
+      !getSwrData<AnalyticsOverview>(`analytics:${monthUrl}`),
+  );
 
   // Selected period analytics state
-  const [fetchedChartOverview, setFetchedChartOverview] = useState<AnalyticsOverview | null>(null);
-  const [fetchedChartLoading, setFetchedChartLoading] = useState(true);
+  const [fetchedChartOverview, setFetchedChartOverview] = useState<AnalyticsOverview | null>(
+    () => getSwrData<AnalyticsOverview>(`analytics:${selectedPeriodUrl}`)?.data ?? null,
+  );
+  const [fetchedChartLoading, setFetchedChartLoading] = useState(
+    () => !getSwrData<AnalyticsOverview>(`analytics:${selectedPeriodUrl}`),
+  );
 
   const usingMonthCache = period === "month" && monthData !== null && refreshTick === 0;
-  const chartOverview = usingMonthCache ? monthData : fetchedChartOverview;
-  const chartLoading = usingMonthCache ? false : fetchedChartLoading;
+  const chartOverview = usingMonthCache
+    ? monthData
+    : (fetchedChartOverview ??
+      getSwrData<AnalyticsOverview>(`analytics:${selectedPeriodUrl}`)?.data ??
+      null);
+  const chartLoading = usingMonthCache ? false : !chartOverview && fetchedChartLoading;
 
   function handleRefresh() {
     setKpiLoading(true);
@@ -346,32 +389,44 @@ export default function DashboardPage() {
 
   function selectPeriod(next: PeriodKey) {
     if (next !== period) {
-      setFetchedChartLoading(true);
+      const nextParams =
+        next === "week"
+          ? { period: "week", trendGrain: "daily", top: "5" }
+          : next === "year"
+            ? { period: "selectedYear", year: currentYear, trendGrain: "monthly", top: "5" }
+            : { period: "selectedMonth", month: currentMonth, trendGrain: "weekly", top: "5" };
+      const nextUrl = analyticsUrl("overview", nextParams);
+      const cached = getSwrData<AnalyticsOverview>(`analytics:${nextUrl}`);
+      if (cached) {
+        setFetchedChartOverview(cached.data);
+        setFetchedChartLoading(false);
+      } else {
+        setFetchedChartLoading(true);
+      }
       setPeriod(next);
     }
   }
 
-  // Fetch core KPI metrics in parallel using existing endpoints
+  // Fetch core KPI metrics in parallel with shared SWR deduplication (StrictMode-safe)
   useEffect(() => {
-    const controller = new AbortController();
+    let active = true;
+    const force = refreshTick > 0;
 
     Promise.allSettled([
-      getAnalytics<AnalyticsOverview>(
-        analyticsUrl("overview", { period: "date", date: today, top: "5" }),
-        controller.signal,
-      ),
-      getAnalytics<AnalyticsOverview>(
-        analyticsUrl("overview", {
-          period: "selectedMonth",
-          month: currentMonth,
-          trendGrain: "weekly",
-          top: "5",
-        }),
-        controller.signal,
-      ),
-      fetchReminderDashboard(),
+      fetchSwr(`analytics:${todayUrl}`, () => getAnalytics<AnalyticsOverview>(todayUrl), {
+        ttlMs: 25_000,
+        force,
+      }),
+      fetchSwr(`analytics:${monthUrl}`, () => getAnalytics<AnalyticsOverview>(monthUrl), {
+        ttlMs: 25_000,
+        force,
+      }),
+      fetchSwr("reminders:dashboard", () => fetchReminderDashboard(), {
+        ttlMs: 20_000,
+        force,
+      }),
     ]).then(([todayRes, monthRes, reminderRes]) => {
-      if (controller.signal.aborted) return;
+      if (!active) return;
       if (todayRes.status === "fulfilled") setTodayData(todayRes.value);
       if (monthRes.status === "fulfilled") setMonthData(monthRes.value);
       if (reminderRes.status === "fulfilled") {
@@ -380,27 +435,31 @@ export default function DashboardPage() {
       setKpiLoading(false);
     });
 
-    return () => controller.abort();
-  }, [today, currentMonth, refreshTick]);
+    return () => {
+      active = false;
+    };
+  }, [todayUrl, monthUrl, refreshTick]);
 
-  // Fetch analytics chart data for selected period
+  // Fetch analytics chart data for selected period (reusing monthUrl SWR entry when period=month)
   useEffect(() => {
     if (period === "month" && monthData && refreshTick === 0) {
       return;
     }
 
-    const controller = new AbortController();
+    let active = true;
+    const force = refreshTick > 0;
+    const cached = !force ? getSwrData<AnalyticsOverview>(`analytics:${selectedPeriodUrl}`) : null;
+    if (cached?.fresh) {
+      return;
+    }
 
-    const params =
-      period === "week"
-        ? { period: "week", trendGrain: "daily", top: "5" }
-        : period === "year"
-          ? { period: "selectedYear", year: currentYear, trendGrain: "monthly", top: "5" }
-          : { period: "selectedMonth", month: currentMonth, trendGrain: "weekly", top: "5" };
-
-    getAnalytics<AnalyticsOverview>(analyticsUrl("overview", params), controller.signal)
+    fetchSwr(
+      `analytics:${selectedPeriodUrl}`,
+      () => getAnalytics<AnalyticsOverview>(selectedPeriodUrl),
+      { ttlMs: 25_000, force },
+    )
       .then((data) => {
-        if (!controller.signal.aborted) {
+        if (active) {
           setFetchedChartOverview(data);
         }
       })
@@ -408,11 +467,13 @@ export default function DashboardPage() {
         // Keep previous data or empty state cleanly without noisy banners
       })
       .finally(() => {
-        if (!controller.signal.aborted) setFetchedChartLoading(false);
+        if (active) setFetchedChartLoading(false);
       });
 
-    return () => controller.abort();
-  }, [period, currentMonth, currentYear, monthData, refreshTick]);
+    return () => {
+      active = false;
+    };
+  }, [period, selectedPeriodUrl, monthData, refreshTick]);
 
   function handleSearch(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();

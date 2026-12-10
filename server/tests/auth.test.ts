@@ -315,37 +315,86 @@ test("strict allowlist, Google tokeninfo verification, HTTP Lax cookies, and imm
   let adminCreated = false;
   let sessionCreated = false;
 
-  mockPrismaMethod(t, prisma.admin, "findUnique", async ({ where }: { where: { email?: string; username?: string } }) => {
-    if (where.email === "intruder@gmail.com" || where.username === "intruder") {
-      return { id: 99, username: "intruder", name: "Intruder", email: "intruder@gmail.com", role: "USER", passwordHash, isActive: true };
-    }
-    return { id: 1, username: "nikdc03x", name: "Nikhil (Super Admin)", email: "nikdc03x@gmail.com", role: "ADMIN", passwordHash, isActive: true };
-  });
+  mockPrismaMethod(
+    t,
+    prisma.admin,
+    "findUnique",
+    async ({ where }: { where: { email?: string; username?: string } }) => {
+      if (where.email === "intruder@gmail.com" || where.username === "intruder") {
+        return {
+          id: 99,
+          username: "intruder",
+          name: "Intruder",
+          email: "intruder@gmail.com",
+          role: "USER",
+          passwordHash,
+          isActive: true,
+        };
+      }
+      return {
+        id: 1,
+        username: "nikdc03x",
+        name: "Nikhil (Super Admin)",
+        email: "nikdc03x@gmail.com",
+        role: "ADMIN",
+        passwordHash,
+        isActive: true,
+      };
+    },
+  );
   mockPrismaMethod(t, prisma.admin, "create", async () => {
     adminCreated = true;
     throw new Error("Should not create non-whitelisted admin");
   });
-  mockPrismaMethod(t, prisma.adminSession, "findUnique", async ({ where }: { where: { tokenHash: string } }) => {
-    const entry = sessions.get(where.tokenHash);
-    if (!entry) return null;
-    return {
-      expiresAt: entry.expiresAt,
-      admin: { id: 1, username: "nikdc03x", name: "Nikhil (Super Admin)", email: "nikdc03x@gmail.com", role: "ADMIN", isActive: true },
-    };
-  });
-  mockPrismaMethod(t, prisma.adminSession, "deleteMany", async ({ where }: { where?: { tokenHash?: string } }) => {
-    if (where?.tokenHash) sessions.delete(where.tokenHash);
-    else sessions.clear();
-    return { count: 1 };
-  });
+  mockPrismaMethod(
+    t,
+    prisma.adminSession,
+    "findUnique",
+    async ({ where }: { where: { tokenHash: string } }) => {
+      const entry = sessions.get(where.tokenHash);
+      if (!entry) return null;
+      return {
+        expiresAt: entry.expiresAt,
+        admin: {
+          id: 1,
+          username: "nikdc03x",
+          name: "Nikhil (Super Admin)",
+          email: "nikdc03x@gmail.com",
+          role: "ADMIN",
+          isActive: true,
+        },
+      };
+    },
+  );
+  mockPrismaMethod(
+    t,
+    prisma.adminSession,
+    "deleteMany",
+    async ({ where }: { where?: { tokenHash?: string } }) => {
+      if (where?.tokenHash) sessions.delete(where.tokenHash);
+      else sessions.clear();
+      return { count: 1 };
+    },
+  );
   mockPrismaMethod(t, prisma, "$transaction", async (cb: (tx: unknown) => unknown) =>
     cb({
       admin: {
-        findUnique: async () => ({ id: 1, username: "nikdc03x", name: "Nikhil (Super Admin)", email: "nikdc03x@gmail.com", role: "ADMIN", isActive: true }),
+        findUnique: async () => ({
+          id: 1,
+          username: "nikdc03x",
+          name: "Nikhil (Super Admin)",
+          email: "nikdc03x@gmail.com",
+          role: "ADMIN",
+          isActive: true,
+        }),
       },
       adminSession: {
         deleteMany: async () => {},
-        create: async ({ data }: { data: { adminId: number; tokenHash: string; expiresAt: Date } }) => {
+        create: async ({
+          data,
+        }: {
+          data: { adminId: number; tokenHash: string; expiresAt: Date };
+        }) => {
           sessionCreated = true;
           sessions.set(data.tokenHash, { adminId: data.adminId, expiresAt: data.expiresAt });
         },
@@ -359,7 +408,9 @@ test("strict allowlist, Google tokeninfo verification, HTTP Lax cookies, and imm
     const url = String(input);
     if (url.startsWith("https://oauth2.googleapis.com/tokeninfo")) {
       if (googleMode === "forged") {
-        return new Response(JSON.stringify({ error_description: "Invalid Value" }), { status: 400 });
+        return new Response(JSON.stringify({ error_description: "Invalid Value" }), {
+          status: 400,
+        });
       }
       return new Response(
         JSON.stringify({
@@ -412,7 +463,9 @@ test("strict allowlist, Google tokeninfo verification, HTTP Lax cookies, and imm
     const forgedGoogle = await originalFetch(`${base}/auth/google`, {
       method: "POST",
       headers: origin,
-      body: JSON.stringify({ credential: "eyJhbGciOiJub25lIn0.eyJlbWFpbCI6Im5pa2RjMDN4QGdtYWlsLmNvbSJ9." }),
+      body: JSON.stringify({
+        credential: "eyJhbGciOiJub25lIn0.eyJlbWFpbCI6Im5pa2RjMDN4QGdtYWlsLmNvbSJ9.",
+      }),
     });
     assert.equal(forgedGoogle.status, 401);
 
@@ -431,18 +484,22 @@ test("strict allowlist, Google tokeninfo verification, HTTP Lax cookies, and imm
     }
     const bearer = okLogin.headers.get("x-session-token")!;
     assert.equal(
-      (await originalFetch(`${base}/private`, { headers: { Authorization: `Bearer ${bearer}` } })).status,
+      (await originalFetch(`${base}/private`, { headers: { Authorization: `Bearer ${bearer}` } }))
+        .status,
       200,
     );
     assert.equal(
-      (await originalFetch(`${base}/auth/logout`, {
-        method: "POST",
-        headers: { Origin: "http://localhost:5173", Authorization: `Bearer ${bearer}` },
-      })).status,
+      (
+        await originalFetch(`${base}/auth/logout`, {
+          method: "POST",
+          headers: { Origin: "http://localhost:5173", Authorization: `Bearer ${bearer}` },
+        })
+      ).status,
       200,
     );
     assert.equal(
-      (await originalFetch(`${base}/private`, { headers: { Authorization: `Bearer ${bearer}` } })).status,
+      (await originalFetch(`${base}/private`, { headers: { Authorization: `Bearer ${bearer}` } }))
+        .status,
       401,
       "Logout must immediately invalidate cached Bearer session",
     );

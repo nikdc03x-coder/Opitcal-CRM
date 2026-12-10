@@ -155,13 +155,46 @@ export async function fetchReminderDashboard(): Promise<ReminderDashboardData> {
   return data.data;
 }
 
-export async function fetchDueReminders(search?: string): Promise<DueReminderItem[]> {
+export interface DueRemindersPageResponse {
+  data: DueReminderItem[];
+  totalCount: number;
+  page: number;
+  limit: number;
+  totalPages: number;
+}
+
+export async function fetchDueRemindersPage(
+  search?: string,
+  page = 1,
+  limit = 100,
+): Promise<DueRemindersPageResponse> {
   const params = new URLSearchParams();
   if (search && search.trim()) params.set("search", search.trim());
+  params.set("page", String(page));
+  params.set("limit", String(limit));
   const res = await apiFetch(`/api/reminders/due?${params.toString()}`);
   if (!res.ok) throw new ApiError("Failed to load due reminders", res.status);
-  const data = (await res.json()) as ApiResponse<DueReminderItem[]>;
-  return data.data;
+  const body = (await res.json()) as {
+    success: boolean;
+    data: DueReminderItem[];
+    totalCount?: number;
+    page?: number;
+    limit?: number;
+    totalPages?: number;
+  };
+  const items = body.data ?? [];
+  return {
+    data: items,
+    totalCount: typeof body.totalCount === "number" ? body.totalCount : items.length,
+    page: typeof body.page === "number" ? body.page : page,
+    limit: typeof body.limit === "number" ? body.limit : limit,
+    totalPages: typeof body.totalPages === "number" ? body.totalPages : 1,
+  };
+}
+
+export async function fetchDueReminders(search?: string): Promise<DueReminderItem[]> {
+  const result = await fetchDueRemindersPage(search, 1, 100);
+  return result.data;
 }
 
 export async function fetchReminderSequences(

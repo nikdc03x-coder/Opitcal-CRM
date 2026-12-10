@@ -17,9 +17,11 @@ import {
   ensureDefaultShortLinks,
   getPublicAppBaseUrl,
   getShopShortLinkVariables,
+  invalidateShortLinkVariablesCache,
   sanitizeShortLinkSlug,
   validateShortLinkTargetUrl,
 } from "../services/shortLinkService";
+import { cachedRead } from "../utils/readCache";
 import {
   verifyMetaWebhookHandshake,
   verifyMetaSignature,
@@ -64,123 +66,122 @@ async function getShopIdForRequest(_req: Request): Promise<string> {
 export async function getReminderDashboardHandler(req: Request, res: Response, next: NextFunction) {
   try {
     const shopId = await getShopIdForRequest(req);
-    const today = shopToday();
-    const tomorrow = shopAddDays(1);
-    const plus7End = shopAddDays(8);
-    const plus30End = shopAddDays(31);
+    const data = await cachedRead(`reminders:dashboard:${shopId}`, 15_000, async () => {
+      const today = shopToday();
+      const tomorrow = shopAddDays(1);
+      const plus7End = shopAddDays(8);
+      const plus30End = shopAddDays(31);
 
-    type AttemptStatsRow = {
-      overdue: bigint;
-      due_today: bigint;
-      upcoming_7d: bigint;
-      upcoming_30d: bigint;
-      upcoming_total: bigint;
-      confirmed_sent: bigint;
-      failed_count: bigint;
-      step1_due: bigint;
-      step2_due: bigint;
-      step3_due: bigint;
-    };
+      type AttemptStatsRow = {
+        overdue: bigint;
+        due_today: bigint;
+        upcoming_7d: bigint;
+        upcoming_30d: bigint;
+        upcoming_total: bigint;
+        confirmed_sent: bigint;
+        failed_count: bigint;
+        step1_due: bigint;
+        step2_due: bigint;
+        step3_due: bigint;
+      };
 
-    const [setting, templates, sequenceGroups, attemptStatsRows, shortLinksInfo] =
-      await Promise.all([
-        prisma.shopReminderSetting.findUnique({ where: { shopId } }),
-        prisma.reminderTemplate.findMany({ where: { shopId }, orderBy: { stepNumber: "asc" } }),
-        prisma.reminderSequence.groupBy({
-          by: ["status"],
-          where: { shopId },
-          _count: { _all: true },
-        }),
-        prisma.$queryRaw<AttemptStatsRow[]>`
-          SELECT
-            COUNT(*) FILTER (
-              WHERE ra.status = 'PENDING'
-                AND rs.status IN ('SCHEDULED', 'IN_PROGRESS')
-                AND ra."scheduledFor" < ${today}
-            ) AS overdue,
-            COUNT(*) FILTER (
-              WHERE ra.status = 'PENDING'
-                AND rs.status IN ('SCHEDULED', 'IN_PROGRESS')
-                AND ra."scheduledFor" >= ${today}
-                AND ra."scheduledFor" < ${tomorrow}
-            ) AS due_today,
-            COUNT(*) FILTER (
-              WHERE ra.status = 'PENDING'
-                AND rs.status IN ('SCHEDULED', 'IN_PROGRESS')
-                AND ra."scheduledFor" >= ${tomorrow}
-                AND ra."scheduledFor" < ${plus7End}
-            ) AS upcoming_7d,
-            COUNT(*) FILTER (
-              WHERE ra.status = 'PENDING'
-                AND rs.status IN ('SCHEDULED', 'IN_PROGRESS')
-                AND ra."scheduledFor" >= ${tomorrow}
-                AND ra."scheduledFor" < ${plus30End}
-            ) AS upcoming_30d,
-            COUNT(*) FILTER (
-              WHERE ra.status = 'PENDING'
-                AND rs.status IN ('SCHEDULED', 'IN_PROGRESS')
-                AND ra."scheduledFor" >= ${tomorrow}
-            ) AS upcoming_total,
-            COUNT(*) FILTER (
-              WHERE ra.status IN ('ACCEPTED', 'SENT', 'DELIVERED')
-            ) AS confirmed_sent,
-            COUNT(*) FILTER (
-              WHERE ra.status = 'FAILED'
-            ) AS failed_count,
-            COUNT(*) FILTER (
-              WHERE ra.status = 'PENDING'
-                AND rs.status IN ('SCHEDULED', 'IN_PROGRESS')
-                AND ra."scheduledFor" < ${tomorrow}
-                AND ra."stepNumber" = 1
-            ) AS step1_due,
-            COUNT(*) FILTER (
-              WHERE ra.status = 'PENDING'
-                AND rs.status IN ('SCHEDULED', 'IN_PROGRESS')
-                AND ra."scheduledFor" < ${tomorrow}
-                AND ra."stepNumber" = 2
-            ) AS step2_due,
-            COUNT(*) FILTER (
-              WHERE ra.status = 'PENDING'
-                AND rs.status IN ('SCHEDULED', 'IN_PROGRESS')
-                AND ra."scheduledFor" < ${tomorrow}
-                AND ra."stepNumber" = 3
-            ) AS step3_due
-          FROM "ReminderAttempt" ra
-          INNER JOIN "ReminderSequence" rs ON rs.id = ra."sequenceId"
-          WHERE rs."shopId" = ${shopId}
-        `,
-        getShopShortLinkVariables(shopId),
-      ]);
+      const [setting, templates, sequenceGroups, attemptStatsRows, shortLinksInfo] =
+        await Promise.all([
+          prisma.shopReminderSetting.findUnique({ where: { shopId } }),
+          prisma.reminderTemplate.findMany({ where: { shopId }, orderBy: { stepNumber: "asc" } }),
+          prisma.reminderSequence.groupBy({
+            by: ["status"],
+            where: { shopId },
+            _count: { _all: true },
+          }),
+          prisma.$queryRaw<AttemptStatsRow[]>`
+            SELECT
+              COUNT(*) FILTER (
+                WHERE ra.status = 'PENDING'
+                  AND rs.status IN ('SCHEDULED', 'IN_PROGRESS')
+                  AND ra."scheduledFor" < ${today}
+              ) AS overdue,
+              COUNT(*) FILTER (
+                WHERE ra.status = 'PENDING'
+                  AND rs.status IN ('SCHEDULED', 'IN_PROGRESS')
+                  AND ra."scheduledFor" >= ${today}
+                  AND ra."scheduledFor" < ${tomorrow}
+              ) AS due_today,
+              COUNT(*) FILTER (
+                WHERE ra.status = 'PENDING'
+                  AND rs.status IN ('SCHEDULED', 'IN_PROGRESS')
+                  AND ra."scheduledFor" >= ${tomorrow}
+                  AND ra."scheduledFor" < ${plus7End}
+              ) AS upcoming_7d,
+              COUNT(*) FILTER (
+                WHERE ra.status = 'PENDING'
+                  AND rs.status IN ('SCHEDULED', 'IN_PROGRESS')
+                  AND ra."scheduledFor" >= ${tomorrow}
+                  AND ra."scheduledFor" < ${plus30End}
+              ) AS upcoming_30d,
+              COUNT(*) FILTER (
+                WHERE ra.status = 'PENDING'
+                  AND rs.status IN ('SCHEDULED', 'IN_PROGRESS')
+                  AND ra."scheduledFor" >= ${tomorrow}
+              ) AS upcoming_total,
+              COUNT(*) FILTER (
+                WHERE ra.status IN ('ACCEPTED', 'SENT', 'DELIVERED')
+              ) AS confirmed_sent,
+              COUNT(*) FILTER (
+                WHERE ra.status = 'FAILED'
+              ) AS failed_count,
+              COUNT(*) FILTER (
+                WHERE ra.status = 'PENDING'
+                  AND rs.status IN ('SCHEDULED', 'IN_PROGRESS')
+                  AND ra."scheduledFor" < ${tomorrow}
+                  AND ra."stepNumber" = 1
+              ) AS step1_due,
+              COUNT(*) FILTER (
+                WHERE ra.status = 'PENDING'
+                  AND rs.status IN ('SCHEDULED', 'IN_PROGRESS')
+                  AND ra."scheduledFor" < ${tomorrow}
+                  AND ra."stepNumber" = 2
+              ) AS step2_due,
+              COUNT(*) FILTER (
+                WHERE ra.status = 'PENDING'
+                  AND rs.status IN ('SCHEDULED', 'IN_PROGRESS')
+                  AND ra."scheduledFor" < ${tomorrow}
+                  AND ra."stepNumber" = 3
+              ) AS step3_due
+            FROM "ReminderAttempt" ra
+            INNER JOIN "ReminderSequence" rs ON rs.id = ra."sequenceId"
+            WHERE rs."shopId" = ${shopId}
+          `,
+          getShopShortLinkVariables(shopId),
+        ]);
 
-    const seqCountByStatus = new Map<string, number>();
-    for (const row of sequenceGroups) {
-      seqCountByStatus.set(row.status, row._count._all);
-    }
+      const seqCountByStatus = new Map<string, number>();
+      for (const row of sequenceGroups) {
+        seqCountByStatus.set(row.status, row._count._all);
+      }
 
-    const completedCount = seqCountByStatus.get("COMPLETED") ?? 0;
-    const pausedCount = seqCountByStatus.get("PAUSED") ?? 0;
-    const cancelledCount = seqCountByStatus.get("CANCELLED") ?? 0;
-    const totalEligibleCount =
-      (seqCountByStatus.get("SCHEDULED") ?? 0) +
-      (seqCountByStatus.get("IN_PROGRESS") ?? 0) +
-      pausedCount;
+      const completedCount = seqCountByStatus.get("COMPLETED") ?? 0;
+      const pausedCount = seqCountByStatus.get("PAUSED") ?? 0;
+      const cancelledCount = seqCountByStatus.get("CANCELLED") ?? 0;
+      const totalEligibleCount =
+        (seqCountByStatus.get("SCHEDULED") ?? 0) +
+        (seqCountByStatus.get("IN_PROGRESS") ?? 0) +
+        pausedCount;
 
-    const agg = attemptStatsRows[0];
-    const overdueCount = Number(agg?.overdue ?? 0);
-    const dueTodayCount = Number(agg?.due_today ?? 0);
-    const dueCount = overdueCount + dueTodayCount;
-    const upcoming7dCount = Number(agg?.upcoming_7d ?? 0);
-    const upcoming30dCount = Number(agg?.upcoming_30d ?? 0);
-    const upcomingCount = Number(agg?.upcoming_total ?? 0);
-    const confirmedSentCount = Number(agg?.confirmed_sent ?? 0);
-    const failedCount = Number(agg?.failed_count ?? 0);
+      const agg = attemptStatsRows[0];
+      const overdueCount = Number(agg?.overdue ?? 0);
+      const dueTodayCount = Number(agg?.due_today ?? 0);
+      const dueCount = overdueCount + dueTodayCount;
+      const upcoming7dCount = Number(agg?.upcoming_7d ?? 0);
+      const upcoming30dCount = Number(agg?.upcoming_30d ?? 0);
+      const upcomingCount = Number(agg?.upcoming_total ?? 0);
+      const confirmedSentCount = Number(agg?.confirmed_sent ?? 0);
+      const failedCount = Number(agg?.failed_count ?? 0);
 
-    const allowedTestRecipients = getMetaTestAllowedRecipients();
-    const metaCfg = getMetaWhatsAppConfig();
+      const allowedTestRecipients = getMetaTestAllowedRecipients();
+      const metaCfg = getMetaWhatsAppConfig();
 
-    res.json({
-      success: true,
-      data: {
+      return {
         mode: setting?.mode || "MANUAL_FREE",
         optOutKeywords: setting?.optOutKeywords || "STOP,UNSUBSCRIBE,CANCEL",
         templates,
@@ -217,8 +218,10 @@ export async function getReminderDashboardHandler(req: Request, res: Response, n
           },
         },
         syncedAt: new Date().toISOString(),
-      },
+      };
     });
+
+    res.json({ success: true, data });
   } catch (err) {
     next(err);
   }
@@ -226,91 +229,128 @@ export async function getReminderDashboardHandler(req: Request, res: Response, n
 
 /**
  * GET /api/reminders/due
- * Retrieves due reminder attempts ready to be sent (due <= today).
+ * Retrieves paginated due reminder attempts ready to be sent (due <= today).
  */
 export async function getDueRemindersHandler(req: Request, res: Response, next: NextFunction) {
   try {
     const shopId = await getShopIdForRequest(req);
-    const today = shopToday();
-    const tomorrow = shopAddDays(1);
-    const search = req.query.search as string | undefined;
+    const search = (req.query.search as string | undefined)?.trim();
+    const rawPage = Number(req.query.page);
+    const rawLimit = Number(req.query.limit);
+    const page = Number.isInteger(rawPage) && rawPage >= 1 ? rawPage : 1;
+    const limit = Number.isInteger(rawLimit) && rawLimit >= 1 ? Math.min(rawLimit, 200) : 100;
+    const skip = (page - 1) * limit;
 
-    const where: any = {
-      sequence: { shopId, status: { in: ["SCHEDULED", "IN_PROGRESS"] } },
-      status: "PENDING",
-      scheduledFor: { lt: tomorrow },
-    };
+    const loadDuePage = async () => {
+      const today = shopToday();
+      const tomorrow = shopAddDays(1);
 
-    if (search && search.trim()) {
-      where.sequence.customer = {
-        OR: [
-          { name: { contains: search.trim(), mode: "insensitive" } },
-          { mobNumber: { contains: search.trim() } },
-        ],
+      const where: any = {
+        sequence: { shopId, status: { in: ["SCHEDULED", "IN_PROGRESS"] } },
+        status: "PENDING",
+        scheduledFor: { lt: tomorrow },
       };
-    }
 
-    const dueAttempts = await prisma.reminderAttempt.findMany({
-      where,
-      include: {
-        sequence: {
-          include: {
-            customer: {
-              include: {
-                consent: true,
+      if (search) {
+        where.sequence.customer = {
+          OR: [
+            { name: { contains: search, mode: "insensitive" } },
+            { mobNumber: { contains: search } },
+          ],
+        };
+      }
+
+      const [dueAttempts, totalCount, shortVars] = await Promise.all([
+        prisma.reminderAttempt.findMany({
+          where,
+          select: {
+            id: true,
+            sequenceId: true,
+            stepNumber: true,
+            scheduledFor: true,
+            recipientPhone: true,
+            messageContent: true,
+            template: { select: { bodyText: true } },
+            sequence: {
+              select: {
+                shop: { select: { name: true } },
+                customer: {
+                  select: {
+                    id: true,
+                    name: true,
+                    mobNumber: true,
+                    consent: { select: { status: true } },
+                  },
+                },
+                purchaseRecord: {
+                  select: { purchaseDate: true, specsType: true },
+                },
               },
             },
-            purchaseRecord: true,
-            shop: true,
           },
-        },
-        template: true,
-      },
-      orderBy: { scheduledFor: "asc" },
-    });
+          orderBy: [{ scheduledFor: "asc" }, { stepNumber: "asc" }],
+          skip,
+          take: limit,
+        }),
+        prisma.reminderAttempt.count({ where }),
+        getShopShortLinkVariables(shopId),
+      ]);
 
-    const shortVars = await getShopShortLinkVariables(shopId);
-    const items = dueAttempts.map((att) => {
-      const cust = att.sequence.customer;
-      const purchase = att.sequence.purchaseRecord;
-      const storeName =
-        att.sequence.shop?.name && !att.sequence.shop.name.includes("Demo")
-          ? att.sequence.shop.name
-          : "Harshu Chasma Ghar";
-      const bodyTemplate = att.template?.bodyText || att.messageContent;
-      const rendered = renderReminderTemplate(bodyTemplate, {
-        customerName: cust.name,
-        purchaseDate: purchase?.purchaseDate ? formatShopDate(purchase.purchaseDate) : undefined,
-        specsType: purchase?.specsType || undefined,
-        stepNumber: att.stepNumber,
-        shopName: storeName,
-        reviewLink: shortVars.reviewLink,
-        instaLink: shortVars.instaLink,
+      const data = dueAttempts.map((att) => {
+        const cust = att.sequence.customer;
+        const purchase = att.sequence.purchaseRecord;
+        const storeName =
+          att.sequence.shop?.name && !att.sequence.shop.name.includes("Demo")
+            ? att.sequence.shop.name
+            : "Harshu Chasma Ghar";
+        const bodyTemplate = att.template?.bodyText || att.messageContent;
+        const rendered = renderReminderTemplate(bodyTemplate, {
+          customerName: cust.name,
+          purchaseDate: purchase?.purchaseDate ? formatShopDate(purchase.purchaseDate) : undefined,
+          specsType: purchase?.specsType || undefined,
+          stepNumber: att.stepNumber,
+          shopName: storeName,
+          reviewLink: shortVars.reviewLink,
+          instaLink: shortVars.instaLink,
+        });
+
+        const clickToChatUrl = buildWhatsAppClickToChatUrl(att.recipientPhone, rendered);
+        const phoneNorm = normalizeWhatsAppNumber(att.recipientPhone);
+
+        return {
+          attemptId: att.id,
+          sequenceId: att.sequenceId,
+          stepNumber: att.stepNumber,
+          scheduledFor: att.scheduledFor,
+          bucket: classifyReminderBucket(att.scheduledFor, today),
+          customerId: cust.id,
+          customerName: cust.name,
+          mobNumber: cust.mobNumber,
+          normalizedPhone: phoneNorm.normalized,
+          isValidPhone: phoneNorm.isValid,
+          phoneError: phoneNorm.error,
+          consentStatus: cust.consent?.status || "UNSPECIFIED",
+          purchaseDate: purchase?.purchaseDate ?? null,
+          renderedMessage: rendered,
+          clickToChatUrl,
+        };
       });
 
-      const clickToChatUrl = buildWhatsAppClickToChatUrl(att.recipientPhone, rendered);
-      const phoneNorm = normalizeWhatsAppNumber(att.recipientPhone);
-
       return {
-        attemptId: att.id,
-        sequenceId: att.sequenceId,
-        stepNumber: att.stepNumber,
-        scheduledFor: att.scheduledFor,
-        bucket: classifyReminderBucket(att.scheduledFor, today),
-        customerId: cust.id,
-        customerName: cust.name,
-        mobNumber: cust.mobNumber,
-        normalizedPhone: phoneNorm.normalized,
-        isValidPhone: phoneNorm.isValid,
-        phoneError: phoneNorm.error,
-        consentStatus: cust.consent?.status || "UNSPECIFIED",
-        purchaseDate: purchase?.purchaseDate ?? null,
-        renderedMessage: rendered,
-        clickToChatUrl,
+        data,
+        totalCount,
+        page,
+        limit,
+        totalPages: Math.max(1, Math.ceil(totalCount / limit)),
       };
-    });
+    };
 
-    res.json({ success: true, data: items });
+    const payload =
+      !search && page === 1
+        ? await cachedRead(`reminders:due:${shopId}:p1:${limit}`, 15_000, loadDuePage)
+        : await loadDuePage();
+
+    res.json({ success: true, ...payload });
   } catch (err) {
     next(err);
   }
@@ -342,27 +382,40 @@ export async function getUpcomingRemindersHandler(req: Request, res: Response, n
       };
     }
 
-    const upcomingAttempts = await prisma.reminderAttempt.findMany({
-      where,
-      include: {
-        sequence: {
-          include: {
-            customer: {
-              include: {
-                consent: true,
+    const [upcomingAttempts, shortVars] = await Promise.all([
+      prisma.reminderAttempt.findMany({
+        where,
+        select: {
+          id: true,
+          sequenceId: true,
+          stepNumber: true,
+          scheduledFor: true,
+          recipientPhone: true,
+          messageContent: true,
+          template: { select: { bodyText: true } },
+          sequence: {
+            select: {
+              shop: { select: { name: true } },
+              customer: {
+                select: {
+                  id: true,
+                  name: true,
+                  mobNumber: true,
+                  consent: { select: { status: true } },
+                },
+              },
+              purchaseRecord: {
+                select: { purchaseDate: true, specsType: true },
               },
             },
-            purchaseRecord: true,
-            shop: true,
           },
         },
-        template: true,
-      },
-      orderBy: { scheduledFor: "asc" },
-      take: 100,
-    });
+        orderBy: { scheduledFor: "asc" },
+        take: 100,
+      }),
+      getShopShortLinkVariables(shopId),
+    ]);
 
-    const shortVars = await getShopShortLinkVariables(shopId);
     const items = upcomingAttempts.map((att) => {
       const cust = att.sequence.customer;
       const purchase = att.sequence.purchaseRecord;
@@ -517,11 +570,30 @@ export async function getReminderHistoryHandler(req: Request, res: Response, nex
 
     const attempts = await prisma.reminderAttempt.findMany({
       where,
-      include: {
+      select: {
+        id: true,
+        sequenceId: true,
+        stepNumber: true,
+        status: true,
+        channel: true,
+        scheduledFor: true,
+        sentAt: true,
+        deliveredAt: true,
+        failedAt: true,
+        failureReason: true,
+        metaErrorCode: true,
+        nextCheckupDate: true,
+        recipientPhone: true,
+        messageContent: true,
+        manualConfirmedBy: true,
         sequence: {
-          include: {
-            customer: true,
-            purchaseRecord: true,
+          select: {
+            customer: {
+              select: { id: true, name: true, mobNumber: true },
+            },
+            purchaseRecord: {
+              select: { purchaseDate: true, specsType: true },
+            },
           },
         },
       },
@@ -801,6 +873,7 @@ export async function createShortLinkHandler(req: Request, res: Response, next: 
         isActive: isActive !== undefined ? Boolean(isActive) : true,
       },
     });
+    invalidateShortLinkVariablesCache(shopId);
     const { baseUrl } = getPublicAppBaseUrl();
     res.status(201).json({
       success: true,
@@ -847,6 +920,7 @@ export async function updateShortLinkHandler(req: Request, res: Response, next: 
       where: { id },
       data,
     });
+    invalidateShortLinkVariablesCache(shopId);
     const { baseUrl } = getPublicAppBaseUrl();
     res.json({
       success: true,

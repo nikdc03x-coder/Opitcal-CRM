@@ -3,8 +3,8 @@ services:
     name: optical-crm
     runtime: node
     plan: starter
-    region: frankfurt
-    branch: render-fix
+    region: ohio
+    branch: main
     installCommand: npm install --include=dev && npm --prefix server install --include=dev && npm --prefix client install --include=dev
     buildCommand: npm run build && npm run db:migrate
     startCommand: npm start

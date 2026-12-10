@@ -91,11 +91,14 @@ async function deletionSetup(t: TestContext) {
     notes: true,
     reference: false,
     referenceOnly: false,
+    reminders: false,
+    legacyReminders: false,
     foreign: false,
     fail: false,
   };
   const writes: string[] = [];
   const sql: string[] = [];
+  const legacyDeletes: string[] = [];
   mockPrismaMethod(t, prisma.shop, "findUnique", async () => ({ id: "shop-1" }));
   mockPrismaMethod(
     t,
@@ -147,6 +150,26 @@ async function deletionSetup(t: TestContext) {
   mockPrismaMethod(t, prisma.orderStatusHistory, "findMany", async () => [{ id: "history" }]);
   mockPrismaMethod(
     t,
+    prisma.reminderSequence,
+    "findMany",
+    async ({
+      where,
+    }: {
+      where: { purchaseRecordId?: string; customerId?: string; shopId: string };
+    }) => {
+      assert.equal(where.shopId, "shop-1");
+      if (!state.reminders) return [];
+      return where.purchaseRecordId ? [{ id: "seq-purchase" }] : [{ id: "seq-1" }, { id: "seq-2" }];
+    },
+  );
+  mockPrismaMethod(t, prisma.reminderAttempt, "findMany", async () =>
+    state.reminders ? [{ id: "att-1" }] : [],
+  );
+  mockPrismaMethod(t, prisma.customerCommunicationConsent, "findMany", async () =>
+    state.reminders ? [{ id: "consent-1" }] : [],
+  );
+  mockPrismaMethod(
+    t,
     prisma,
     "$queryRaw",
     async (strings: { text?: string } | TemplateStringsArray) => {
@@ -155,6 +178,36 @@ async function deletionSetup(t: TestContext) {
       sql.push(text);
       if (text.includes("to_regclass")) return [{ present: state.notes }];
       if (text.includes('SELECT id FROM "CustomerNoteVersion"')) return [{ id: "note" }];
+      if (text.includes("information_schema.tables")) {
+        return state.legacyReminders
+          ? [
+              { tableName: "CustomerReminderState" },
+              { tableName: "EyeCheckupReminderCycle" },
+              { tableName: "ReminderConsentEvent" },
+              { tableName: "ReminderMessage" },
+              { tableName: "ReminderMessageEvent" },
+              { tableName: "ReminderAction" },
+            ]
+          : [];
+      }
+      if (text.includes('public."EyeCheckupReminderCycle"')) {
+        return text.includes("EXISTS(") ? [{ found: false }] : [{ value: "cycle-1" }];
+      }
+      if (text.includes('public."ReminderMessage"')) {
+        return text.includes("EXISTS(") ? [{ found: false }] : [{ value: "msg-1" }];
+      }
+      if (text.includes('public."ReminderMessageEvent"')) {
+        return text.includes("EXISTS(") ? [{ found: false }] : [{ value: "evt-1" }];
+      }
+      if (text.includes('public."ReminderConsentEvent"')) {
+        return text.includes("EXISTS(") ? [{ found: false }] : [{ value: "cevt-1" }];
+      }
+      if (text.includes('public."ReminderAction"')) {
+        return text.includes("EXISTS(") ? [{ found: false }] : [{ value: "act-1" }];
+      }
+      if (text.includes('public."CustomerReminderState"')) {
+        return text.includes("EXISTS(") ? [{ found: false }] : [{ value: customerId }];
+      }
       if (text.includes("pg_constraint"))
         return [
           {
@@ -165,6 +218,46 @@ async function deletionSetup(t: TestContext) {
             parentColumn: "id",
             columns: 1,
           },
+          ...(state.reminders
+            ? [
+                {
+                  childSchema: "public",
+                  childTable: "ReminderSequence",
+                  childColumn: "customerId",
+                  parentTable: "Customer",
+                  parentColumn: "id",
+                  columns: 1,
+                },
+                {
+                  childSchema: "public",
+                  childTable: "CustomerCommunicationConsent",
+                  childColumn: "customerId",
+                  parentTable: "Customer",
+                  parentColumn: "id",
+                  columns: 1,
+                },
+              ]
+            : []),
+          ...(state.legacyReminders
+            ? [
+                {
+                  childSchema: "public",
+                  childTable: "EyeCheckupReminderCycle",
+                  childColumn: "prescriptionId",
+                  parentTable: "Prescription",
+                  parentColumn: "id",
+                  columns: 2,
+                },
+                {
+                  childSchema: "public",
+                  childTable: "CustomerReminderState",
+                  childColumn: "customerId",
+                  parentTable: "Customer",
+                  parentColumn: "id",
+                  columns: 2,
+                },
+              ]
+            : []),
         ];
       if (text.includes("information_schema"))
         return state.reference ? [{ table: "RecordAudit", column: "entityId" }] : [];
@@ -175,11 +268,34 @@ async function deletionSetup(t: TestContext) {
       ];
     },
   );
-  mockPrismaMethod(t, prisma, "$executeRaw", async () => {
-    writes.push("notes");
-    return 1;
-  });
+  mockPrismaMethod(
+    t,
+    prisma,
+    "$executeRaw",
+    async (strings: { text?: string } | TemplateStringsArray) => {
+      const text =
+        "text" in strings ? strings.text! : Array.from(strings as TemplateStringsArray).join("?");
+      if (text.includes("CustomerNoteVersion")) {
+        writes.push("notes");
+      } else {
+        for (const tbl of [
+          "ReminderMessageEvent",
+          "ReminderMessage",
+          "ReminderConsentEvent",
+          "ReminderAction",
+          "EyeCheckupReminderCycle",
+          "CustomerReminderState",
+        ]) {
+          if (text.includes(`"${tbl}"`)) legacyDeletes.push(tbl);
+        }
+      }
+      return 1;
+    },
+  );
   for (const [model, name] of [
+    [prisma.reminderAttempt, "reminderAttempts"],
+    [prisma.reminderSequence, "reminderSequences"],
+    [prisma.customerCommunicationConsent, "consents"],
     [prisma.orderStatusHistory, "history"],
     [prisma.order, "orders"],
     [prisma.customerRecord, "purchases"],
@@ -215,7 +331,7 @@ async function deletionSetup(t: TestContext) {
       }
     },
   );
-  return { prisma, service, state, writes, sql };
+  return { prisma, service, state, writes, legacyDeletes, sql };
 }
 
 test("trashed customer removes owned purchases, prescriptions, notes and order history in dependency order", async (t) => {
@@ -256,6 +372,52 @@ test("active customers, active purchases and foreign customers are rejected", as
   state.foreign = true;
   await assert.rejects(service.permanentlyDeleteData(customerId), /not found/);
   assert.deepEqual(writes, []);
+});
+
+test("trashed customer removes owned reminders, consents and legacy V1 cycles in dependency order", async (t) => {
+  const { service, state, writes, legacyDeletes } = await deletionSetup(t);
+  state.reminders = true;
+  state.legacyReminders = true;
+  await service.permanentlyDeleteData(customerId);
+  assert.deepEqual(writes, [
+    "reminderAttempts",
+    "reminderSequences",
+    "consents",
+    "history",
+    "orders",
+    "purchases",
+    "prescriptions",
+    "notes",
+    "customer",
+  ]);
+  assert.deepEqual(legacyDeletes, [
+    "ReminderMessageEvent",
+    "ReminderMessage",
+    "ReminderConsentEvent",
+    "ReminderAction",
+    "EyeCheckupReminderCycle",
+    "CustomerReminderState",
+  ]);
+});
+
+test("single trashed purchase removes only purchase-linked reminders and exclusive prescription cycles without touching customer consent", async (t) => {
+  const { service, state, writes, legacyDeletes } = await deletionSetup(t);
+  state.reminders = true;
+  state.legacyReminders = true;
+  await service.permanentlyDeleteData(customerId, purchaseId);
+  assert.deepEqual(writes, [
+    "reminderAttempts",
+    "reminderSequences",
+    "history",
+    "orders",
+    "purchases",
+    "prescriptions",
+  ]);
+  assert.deepEqual(legacyDeletes, [
+    "ReminderMessageEvent",
+    "ReminderMessage",
+    "EyeCheckupReminderCycle",
+  ]);
 });
 
 test("financial or audit references prevent any deletion, even if the FK would cascade", async (t) => {

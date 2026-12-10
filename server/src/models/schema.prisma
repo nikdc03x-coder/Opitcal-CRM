@@ -246,6 +246,7 @@ model CustomerRecord {
 
   @@unique([customerId, legacyMongoId])
   @@index([customerId, createdAt])
+  @@index([customerId, deletedAt, purchaseDate, createdAt])
   @@index([deletedAt, purchaseDate])
   @@index([frameCatalogId])
   @@index([lensCatalogId])
@@ -495,8 +496,10 @@ model ReminderSequence {
 
   @@index([purchaseRecordId])
   @@index([shopId, status])
+  @@index([shopId, createdAt])
   @@index([shopId, status, eligibilityDate])
   @@index([customerId, status])
+  @@index([customerId, status, eligibilityDate])
   @@index([eligibilityDate])
 }
 
@@ -527,6 +530,7 @@ model ReminderAttempt {
   @@index([sequenceId, stepNumber])
   @@index([status, scheduledFor])
   @@index([status, scheduledFor, stepNumber])
+  @@index([status, updatedAt])
 }
 
 model ShortLink {

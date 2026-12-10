@@ -299,7 +299,8 @@ export async function getAdminSession(token?: string, options: { bypassCache?: b
     },
   });
 
-  if (!session || session.admin.isActive === false || session.expiresAt.getTime() <= now) {
+  const checkNow = Date.now();
+  if (!session || session.admin.isActive === false || session.expiresAt.getTime() <= checkNow) {
     sessionCache.delete(tokenHash);
     return null;
   }

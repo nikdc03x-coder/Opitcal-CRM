@@ -1,4 +1,5 @@
 export const SESSION_EXPIRED_EVENT = "crm:session-expired";
+export const DATA_MUTATED_EVENT = "crm:data-mutated";
 
 export class ApiError extends Error {
   readonly status: number;
@@ -73,6 +74,13 @@ export async function apiFetch(path: string, options: RequestInit = {}): Promise
         if (typeof window !== "undefined") {
           window.dispatchEvent(new Event(SESSION_EXPIRED_EVENT));
         }
+      } else if (
+        response.ok &&
+        !canRetry &&
+        typeof window !== "undefined" &&
+        /^\/api\/(customers|orders|catalog|reminders)\b/.test(path)
+      ) {
+        window.dispatchEvent(new Event(DATA_MUTATED_EVENT));
       }
       return response;
     } catch (error) {

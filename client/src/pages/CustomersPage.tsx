@@ -50,7 +50,8 @@ import WhatsAppIcon from "@mui/icons-material/WhatsApp";
 
 import { Link, useLocation, useSearchParams } from "react-router";
 
-import { searchCustomersWithMeta } from "../services/customerApi";
+import { searchCustomersWithMeta, type CustomerSearchResult } from "../services/customerApi";
+import { getSwrData, setSwrData } from "../services/swrCache";
 import { type CustomerSummary } from "../models/customer";
 import { customerDetailsUrl } from "../utils/customerHistory";
 
@@ -121,13 +122,40 @@ export default function CustomersPage() {
 
   // The URL remembers the last customer search.
   const search = params.get("search") ?? "";
-
-  const [customers, setCustomers] = useState<CustomerSummary[]>([]);
-  const [totalCount, setTotalCount] = useState<number>(0);
-  const [lastUpdatedAt, setLastUpdatedAt] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState("");
+  const swrKey = `customers:${search.trim()}`;
   const [retryCount, setRetryCount] = useState(0);
+  const cachedForRender = retryCount === 0 ? getSwrData<CustomerSearchResult>(swrKey) : null;
+
+  const [resultState, setResultState] = useState<{
+    key: string;
+    data: CustomerSummary[];
+    totalCount: number;
+    syncedAt: string | null;
+  } | null>(() => {
+    const initial = getSwrData<CustomerSearchResult>(swrKey);
+    return initial
+      ? {
+          key: swrKey,
+          data: initial.data.data,
+          totalCount: initial.data.totalCount,
+          syncedAt: initial.data.syncedAt ?? null,
+        }
+      : null;
+  });
+  const [fetching, setFetching] = useState(() => !getSwrData<CustomerSearchResult>(swrKey));
+  const [error, setError] = useState("");
+
+  const hasCurrentState = resultState?.key === swrKey;
+  const customers = hasCurrentState
+    ? resultState.data
+    : (cachedForRender?.data.data ?? resultState?.data ?? []);
+  const totalCount = hasCurrentState
+    ? resultState.totalCount
+    : (cachedForRender?.data.totalCount ?? resultState?.totalCount ?? 0);
+  const lastUpdatedAt = hasCurrentState
+    ? resultState.syncedAt
+    : (cachedForRender?.data.syncedAt ?? resultState?.syncedAt ?? null);
+  const loading = !error && !cachedForRender && (fetching || !hasCurrentState);
 
   const searchInputRef = useRef<HTMLInputElement>(null);
 
@@ -164,27 +192,34 @@ export default function CustomersPage() {
 
   useEffect(() => {
     const controller = new AbortController();
+    const currentKey = `customers:${search.trim()}`;
+    const hasCached = retryCount === 0 && Boolean(getSwrData<CustomerSearchResult>(currentKey));
 
     const timer = window.setTimeout(
       async () => {
-        setLoading(true);
+        if (!hasCached) setFetching(true);
         setError("");
 
         try {
           const result = await searchCustomersWithMeta(search, controller.signal);
 
           if (!controller.signal.aborted) {
-            setCustomers(result.data);
-            setTotalCount(result.totalCount);
-            setLastUpdatedAt(result.syncedAt ?? new Date().toISOString());
+            const syncedAt = result.syncedAt ?? new Date().toISOString();
+            setSwrData<CustomerSearchResult>(currentKey, { ...result, syncedAt }, 20_000);
+            setResultState({
+              key: currentKey,
+              data: result.data,
+              totalCount: result.totalCount,
+              syncedAt,
+            });
           }
         } catch (err) {
-          if (!controller.signal.aborted) {
+          if (!controller.signal.aborted && !hasCached) {
             setError(err instanceof Error ? err.message : "Unable to load customers.");
           }
         } finally {
           if (!controller.signal.aborted) {
-            setLoading(false);
+            setFetching(false);
           }
         }
       },
@@ -204,16 +239,20 @@ export default function CustomersPage() {
     // Partial mobile numbers are useful at the counter.
     setParams(cleaned ? { search: cleaned } : {}, { replace: true });
 
-    // Immediately show loading feedback for new searches.
-    setLoading(true);
+    // Immediately show loading feedback for new searches when uncached.
+    setError("");
+    setFetching(true);
   }
 
   function clearSearch() {
     setParams({}, { replace: true });
-    setLoading(true);
+    setError("");
+    setFetching(true);
   }
 
   function retrySearch() {
+    setError("");
+    setFetching(true);
     setRetryCount((previous) => previous + 1);
   }
 

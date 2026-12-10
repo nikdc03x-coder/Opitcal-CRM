@@ -2,6 +2,7 @@ import { Prisma } from "../generated/prisma/client";
 import { prisma } from "../config/database";
 import { getShopId } from "./shopService";
 import { shopToday } from "../utils/date";
+import { cachedRead } from "../utils/readCache";
 import type { AnalyticsQuery } from "../validators/analyticsValidator";
 import {
   reportingPeriod,
@@ -182,57 +183,60 @@ async function genderRevenueBreakdown(cte: Prisma.Sql): Promise<AnalyticsGenderR
 
 export async function getAnalyticsOverview(query: AnalyticsQuery): Promise<AnalyticsOverview> {
   const { shopId, period, cte } = await context(query);
-  const previousPeriod = precedingPeriod(period);
-  const [
-    summary,
-    activeCustomers,
-    points,
-    mix,
-    frames,
-    lenses,
-    repeatStats,
-    genderRevenue,
-    previousSummary,
-  ] = await Promise.all([
-    summaryFor(cte),
-    prisma.customer.count({ where: { shopId, isActive: true, deletedAt: null } }),
-    trend(cte, period, undefined, query.trendGrain),
-    ranking(cte, "mix", 4),
-    ranking(cte, "frame", 5, "frames"),
-    ranking(cte, "lens", 5, "lenses"),
-    queryObject<{ repeatCustomers: number }>(
-      cte,
-      Prisma.sql`
-        SELECT COUNT(*)::int AS "repeatCustomers"
-        FROM (SELECT customer_id FROM filtered GROUP BY customer_id HAVING COUNT(*) > 1) repeat_set
-      `,
-    ),
-    genderRevenueBreakdown(cte),
-    previousPeriod ? summaryFor(analyticsCte(shopId, previousPeriod, query)) : null,
-  ]);
-  const repeatCustomers = repeatStats.repeatCustomers;
-  const newCustomers = Math.max(0, summary.customers - repeatCustomers);
-  return {
-    period,
-    summary,
-    activeCustomers,
-    newCustomers,
-    repeatCustomers,
-    trend: points,
-    mix,
-    frames,
-    lenses,
-    genderRevenue,
-    calculatedAt: new Date().toISOString(),
-    previous:
-      previousPeriod && previousSummary
-        ? {
-            period: previousPeriod,
-            summary: previousSummary,
-            change: changeBetween(summary, previousSummary),
-          }
-        : null,
-  };
+  const cacheKey = `analytics:overview:${shopId}:${JSON.stringify(query)}`;
+  return cachedRead(cacheKey, 20_000, async () => {
+    const previousPeriod = precedingPeriod(period);
+    const [
+      summary,
+      activeCustomers,
+      points,
+      mix,
+      frames,
+      lenses,
+      repeatStats,
+      genderRevenue,
+      previousSummary,
+    ] = await Promise.all([
+      summaryFor(cte),
+      prisma.customer.count({ where: { shopId, isActive: true, deletedAt: null } }),
+      trend(cte, period, undefined, query.trendGrain),
+      ranking(cte, "mix", 4),
+      ranking(cte, "frame", 5, "frames"),
+      ranking(cte, "lens", 5, "lenses"),
+      queryObject<{ repeatCustomers: number }>(
+        cte,
+        Prisma.sql`
+          SELECT COUNT(*)::int AS "repeatCustomers"
+          FROM (SELECT customer_id FROM filtered GROUP BY customer_id HAVING COUNT(*) > 1) repeat_set
+        `,
+      ),
+      genderRevenueBreakdown(cte),
+      previousPeriod ? summaryFor(analyticsCte(shopId, previousPeriod, query)) : null,
+    ]);
+    const repeatCustomers = repeatStats.repeatCustomers;
+    const newCustomers = Math.max(0, summary.customers - repeatCustomers);
+    return {
+      period,
+      summary,
+      activeCustomers,
+      newCustomers,
+      repeatCustomers,
+      trend: points,
+      mix,
+      frames,
+      lenses,
+      genderRevenue,
+      calculatedAt: new Date().toISOString(),
+      previous:
+        previousPeriod && previousSummary
+          ? {
+              period: previousPeriod,
+              summary: previousSummary,
+              change: changeBetween(summary, previousSummary),
+            }
+          : null,
+    };
+  });
 }
 
 const purchaseSelection = Prisma.sql`id, customer_id AS "customerId", customer_name AS "customerName", mobile,
